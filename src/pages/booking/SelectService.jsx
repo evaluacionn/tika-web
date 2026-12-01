@@ -5,16 +5,18 @@ import ProgressSteps from '../../components/ui/ProgressSteps.jsx'
 import ServiceCard from '../../components/ui/ServiceCard.jsx'
 import Button from '../../components/ui/Button.jsx'
 import Icon from '../../components/ui/Icon.jsx'
-import { SERVICES } from '../../data/services.js'
+import CatalogStatus from '../../components/ui/CatalogStatus.jsx'
+import { useServices } from '../../context/ServicesContext.jsx'
 import { useBooking } from '../../context/BookingContext.jsx'
 
 export default function SelectService() {
+  const { services } = useServices()
   const { booking, setService } = useBooking()
-  const [selectedId, setSelectedId] = useState(booking.service?.id ?? null)
+  const [selectedId, setSelectedId] = useState(booking.serviceId ?? null)
   const [showError, setShowError] = useState(false)
   const navigate = useNavigate()
 
-  const selected = SERVICES.find((s) => s.id === selectedId) ?? null
+  const selected = services.find((s) => s.id === selectedId) ?? null
 
   const handleContinue = () => {
     if (!selected) {
@@ -41,20 +43,22 @@ export default function SelectService() {
                 Choose the perfect spa package for your companion's needs.
               </p>
             </div>
-            <div role="radiogroup" aria-label="Select service" className="grid grid-cols-1 md:grid-cols-3 gap-gutter">
-              {SERVICES.map((service) => (
-                <ServiceCard
-                  key={service.id}
-                  service={service}
-                  selectable
-                  selected={selectedId === service.id}
-                  onSelect={() => {
-                    setSelectedId(service.id)
-                    setShowError(false)
-                  }}
-                />
-              ))}
-            </div>
+            <CatalogStatus>
+              <div role="radiogroup" aria-label="Select service" className="grid grid-cols-1 md:grid-cols-3 gap-gutter">
+                {services.map((service) => (
+                  <ServiceCard
+                    key={service.id}
+                    service={service}
+                    selectable
+                    selected={selectedId === service.id}
+                    onSelect={() => {
+                      setSelectedId(service.id)
+                      setShowError(false)
+                    }}
+                  />
+                ))}
+              </div>
+            </CatalogStatus>
             {showError && (
               <p role="alert" className="font-body-sm text-body-sm text-error flex items-center gap-1">
                 <Icon name="error" className="text-[18px]" /> Please select a service to continue.

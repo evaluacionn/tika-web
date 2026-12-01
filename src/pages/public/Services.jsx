@@ -1,9 +1,11 @@
 import { Link, useNavigate } from 'react-router-dom'
 import ServiceCard from '../../components/ui/ServiceCard.jsx'
-import { SERVICES } from '../../data/services.js'
+import CatalogStatus from '../../components/ui/CatalogStatus.jsx'
+import { useServices } from '../../context/ServicesContext.jsx'
 import { useBooking } from '../../context/BookingContext.jsx'
 
 export default function Services() {
+  const { services } = useServices()
   const { setService } = useBooking()
   const navigate = useNavigate()
 
@@ -22,11 +24,13 @@ export default function Services() {
           Mobile spa experiences designed for the well-being and peace of mind of your pet, right at your doorstep.
         </p>
       </div>
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-lg">
-        {SERVICES.map((service) => (
-          <ServiceCard key={service.id} service={service} ctaLabel="Book This Service" onCtaClick={() => handleBook(service)} />
-        ))}
-      </div>
+      <CatalogStatus>
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-lg">
+          {services.map((service) => (
+            <ServiceCard key={service.id} service={service} ctaLabel="Book This Service" onCtaClick={() => handleBook(service)} />
+          ))}
+        </div>
+      </CatalogStatus>
       <div className="text-center mt-lg">
         <Link to="/how-it-works" className="font-label-bold text-label-bold text-secondary hover:underline">
           Curious how a visit works? See the full process &rarr;

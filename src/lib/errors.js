@@ -1,0 +1,44 @@
+/**
+ * Turns Supabase / PostgREST / Postgres errors into short English messages
+ * for the UI. Database-raised business messages (e.g. "This time slot is no
+ * longer available") are already user-facing and are passed through.
+ */
+
+const CONSTRAINT_MESSAGES = {
+  bookings_no_pet_overlap: 'This pet already has an appointment that overlaps that time.',
+  bookings_no_staff_overlap: 'This groomer already has an appointment that overlaps that time.',
+  bookings_pet_id_fkey: 'This pet has booking history and cannot be deleted.',
+  bookings_service_id_fkey: 'This service has bookings and cannot be deleted. Deactivate it instead.',
+  services_slug_key: 'Another service already uses that slug.',
+}
+
+const TECHNICAL_RE = /violates|constraint|syntax|column|relation|function|schema|JWT|PGRST|duplicate key|null value/i
+
+export function toUserMessage(error, fallback = 'Something went wrong. Please try again.') {
+  if (!error) return null
+  const message = typeof error === 'string' ? error : error.message || ''
+
+  for (const [name, text] of Object.entries(CONSTRAINT_MESSAGES)) {
+    if (message.includes(name)) return text
+  }
+  if (/Failed to fetch|NetworkError|Load failed/i.test(message)) {
+    return 'Network error. Please check your connection and try again.'
+  }
+
+  switch (error.code) {
+    case '42501':
+      return "You don't have permission to do that."
+    case '23503':
+      return 'This record is linked to existing bookings and cannot be deleted.'
+    case '23505':
+      return 'A record with that value already exists.'
+    case '23514':
+    case '22P02':
+      if (TECHNICAL_RE.test(message)) return 'Some of the information is not valid. Please review it and try again.'
+      break
+    default:
+      break
+  }
+
+  return message && !TECHNICAL_RE.test(message) ? message : fallback
+}

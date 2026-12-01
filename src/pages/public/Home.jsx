@@ -2,7 +2,8 @@ import { Link } from 'react-router-dom'
 import Button from '../../components/ui/Button.jsx'
 import ServiceCard from '../../components/ui/ServiceCard.jsx'
 import Icon from '../../components/ui/Icon.jsx'
-import { SERVICES } from '../../data/services.js'
+import CatalogStatus from '../../components/ui/CatalogStatus.jsx'
+import { useServices } from '../../context/ServicesContext.jsx'
 import { IMAGES } from '../../data/images.js'
 
 const BENEFITS = [
@@ -24,6 +25,7 @@ const BENEFITS = [
 ]
 
 export default function Home() {
+  const { services } = useServices()
   return (
     <>
       {/* Hero */}
@@ -77,11 +79,13 @@ export default function Home() {
             See All
           </Link>
         </div>
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-gutter">
-          {SERVICES.map((service) => (
-            <ServiceCard key={service.id} service={service} />
-          ))}
-        </div>
+        <CatalogStatus>
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-gutter">
+            {services.map((service) => (
+              <ServiceCard key={service.id} service={service} />
+            ))}
+          </div>
+        </CatalogStatus>
       </section>
 
       {/* How it works preview */}

@@ -6,28 +6,54 @@ import FormField from '../../components/ui/FormField.jsx'
 import SizeChipGroup from '../../components/ui/SizeChipGroup.jsx'
 import Button from '../../components/ui/Button.jsx'
 import Icon from '../../components/ui/Icon.jsx'
+import LoadingState from '../../components/ui/LoadingState.jsx'
 import { useBooking } from '../../context/BookingContext.jsx'
-import { validatePetCustomerForm, isValid, PHONE_MAX_LENGTH } from '../../utils/validation.js'
+import { useAuth } from '../../context/AuthContext.jsx'
+import { listMyPets } from '../../lib/api/account.js'
+import { TEMPERAMENT_OPTIONS } from '../../data/petOptions.js'
+import { validatePetCustomerForm, isValid, PHONE_MAX_LENGTH, FIELD_LIMITS } from '../../utils/validation.js'
 
-const TEMPERAMENT_OPTIONS = [
-  { value: 'calm', label: 'Calm / Docile' },
-  { value: 'nervous', label: 'Nervous / Anxious' },
-  { value: 'active', label: 'Very Active / Playful' },
-  { value: 'reactive', label: 'Reactive / Cautious' },
-]
+const NEW_PET = { id: null, name: '', breed: '', age: '', size: '', temperament: '', notes: '' }
 
 export default function PetCustomerInfo() {
-  const { booking, hasService, setPet, setCustomer } = useBooking()
+  const { booking, hasService, catalogLoading, setPet, setCustomer } = useBooking()
+  const { user } = useAuth()
   const navigate = useNavigate()
 
   const [pet, setPetLocal] = useState(booking.pet)
   const [customer, setCustomerLocal] = useState(booking.customer)
   const [errors, setErrors] = useState({})
+  const [savedPets, setSavedPets] = useState([])
 
   useEffect(() => {
+    if (catalogLoading) return
     if (!hasService) navigate('/booking/service', { replace: true })
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [hasService])
+  }, [hasService, catalogLoading])
+
+  // Signed-in customers can reuse a pet saved in their account.
+  useEffect(() => {
+    if (!user) {
+      setSavedPets([])
+      return
+    }
+    let active = true
+    listMyPets(user.id)
+      .then((pets) => active && setSavedPets(pets))
+      .catch(() => active && setSavedPets([]))
+    return () => {
+      active = false
+    }
+  }, [user])
+
+  // Keep the account email / profile data that BookingContext prefilled.
+  useEffect(() => {
+    setCustomerLocal((c) => ({
+      name: c.name || booking.customer.name,
+      phone: c.phone || booking.customer.phone,
+      email: user ? booking.customer.email : c.email || booking.customer.email,
+    }))
+  }, [booking.customer, user])
 
   const updatePet = (field) => (e) => setPetLocal((p) => ({ ...p, [field]: e.target.value }))
   const updateCustomer = (field) => (e) => setCustomerLocal((c) => ({ ...c, [field]: e.target.value }))
@@ -42,6 +68,7 @@ export default function PetCustomerInfo() {
     navigate('/booking/schedule')
   }
 
+  if (catalogLoading) return <LoadingState fullPage />
   if (!hasService) return null
 
   return (
@@ -63,18 +90,88 @@ export default function PetCustomerInfo() {
               <Icon name="pets" filled className="text-primary text-[28px]" />
               <h2 className="font-headline-md text-headline-md text-primary">Pet Information</h2>
             </div>
+
+            {savedPets.length > 0 && (
+              <div className="space-y-xs">
+                <span className="block font-body-sm text-body-sm text-on-surface-variant" id="savedPets-label">
+                  Your pets
+                </span>
+                <div role="radiogroup" aria-labelledby="savedPets-label" className="flex flex-wrap gap-xs">
+                  {savedPets.map((saved) => {
+                    const selected = pet.id === saved.id
+                    return (
+                      <button
+                        type="button"
+                        role="radio"
+                        aria-checked={selected}
+                        key={saved.id}
+                        onClick={() => setPetLocal(saved)}
+                        className={`rounded-full px-md py-xs font-body-md text-body-md border transition-colors flex items-center gap-xs ${
+                          selected
+                            ? 'bg-tertiary text-on-tertiary border-tertiary'
+                            : 'bg-surface-container-low text-on-surface border-outline-variant hover:bg-surface-variant'
+                        }`}
+                      >
+                        <Icon name="pets" className="text-[18px]" />
+                        {saved.name}
+                      </button>
+                    )
+                  })}
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={!pet.id}
+                    onClick={() => setPetLocal(NEW_PET)}
+                    className={`rounded-full px-md py-xs font-body-md text-body-md border transition-colors flex items-center gap-xs ${
+                      !pet.id
+                        ? 'bg-tertiary text-on-tertiary border-tertiary'
+                        : 'bg-surface-container-low text-on-surface border-outline-variant hover:bg-surface-variant'
+                    }`}
+                  >
+                    <Icon name="add" className="text-[18px]" />
+                    New pet
+                  </button>
+                </div>
+                {pet.id && (
+                  <p className="font-body-sm text-body-sm text-on-surface-variant">
+                    Changes below will also update this pet&apos;s profile.
+                  </p>
+                )}
+              </div>
+            )}
+
             <div className="grid grid-cols-1 md:grid-cols-2 gap-gutter">
               <FormField
                 label="Pet Name"
                 name="petName"
                 required
                 placeholder="e.g. Max"
+                maxLength={FIELD_LIMITS.petName}
                 value={pet.name}
                 onChange={updatePet('name')}
                 error={errors.petName}
               />
-              <FormField label="Breed" name="petBreed" placeholder="e.g. Golden Retriever" value={pet.breed} onChange={updatePet('breed')} />
-              <FormField label="Age (Years)" name="petAge" type="number" placeholder="e.g. 3" value={pet.age} onChange={updatePet('age')} />
+              <FormField
+                label="Breed"
+                name="petBreed"
+                placeholder="e.g. Golden Retriever"
+                maxLength={FIELD_LIMITS.petBreed}
+                value={pet.breed}
+                onChange={updatePet('breed')}
+                error={errors.petBreed}
+              />
+              <FormField
+                label="Age (Years)"
+                name="petAge"
+                type="number"
+                placeholder="e.g. 3"
+                min={0}
+                max={30}
+                step={0.1}
+                value={pet.age}
+                onChange={updatePet('age')}
+                error={errors.petAge}
+              />
               <FormField
                 label="Temperament"
                 name="petTemperament"
@@ -93,8 +190,10 @@ export default function PetCustomerInfo() {
                   name="petNotes"
                   type="textarea"
                   placeholder="Indicate any skin conditions, product allergies, or sensitive areas..."
+                  maxLength={FIELD_LIMITS.petNotes}
                   value={pet.notes}
                   onChange={updatePet('notes')}
+                  error={errors.petNotes}
                 />
               </div>
             </div>
@@ -111,7 +210,9 @@ export default function PetCustomerInfo() {
                   label="Full Name"
                   name="ownerName"
                   required
+                  autoComplete="name"
                   placeholder="Your first and last name"
+                  maxLength={FIELD_LIMITS.customerName}
                   value={customer.name}
                   onChange={updateCustomer('name')}
                   error={errors.customerName}
@@ -122,6 +223,7 @@ export default function PetCustomerInfo() {
                 name="ownerPhone"
                 type="tel"
                 inputMode="tel"
+                autoComplete="tel"
                 maxLength={PHONE_MAX_LENGTH}
                 required
                 icon="call"
@@ -134,9 +236,12 @@ export default function PetCustomerInfo() {
                 label="Email"
                 name="ownerEmail"
                 type="email"
+                autoComplete="email"
                 required
                 icon="mail"
                 placeholder="email@example.com"
+                readOnly={Boolean(user)}
+                hint={user ? 'Linked to your TIKA account.' : 'You will sign in or create an account before confirming.'}
                 value={customer.email}
                 onChange={updateCustomer('email')}
                 error={errors.customerEmail}

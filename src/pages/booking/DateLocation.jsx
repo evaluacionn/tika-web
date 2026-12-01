@@ -5,25 +5,15 @@ import ProgressSteps from '../../components/ui/ProgressSteps.jsx'
 import FormField from '../../components/ui/FormField.jsx'
 import Button from '../../components/ui/Button.jsx'
 import Icon from '../../components/ui/Icon.jsx'
+import LoadingState from '../../components/ui/LoadingState.jsx'
+import TimeSlotGroup from '../../components/ui/TimeSlotGroup.jsx'
 import { useBooking } from '../../context/BookingContext.jsx'
-import { validateDateLocationForm, isValid, getBookingDateBounds } from '../../utils/validation.js'
-
-const TIME_SLOTS = [
-  { value: '09:00 AM', icon: 'partly_cloudy_day', available: true },
-  { value: '10:30 AM', icon: 'partly_cloudy_day', available: false },
-  { value: '01:00 PM', icon: 'sunny', available: true },
-  { value: '03:30 PM', icon: 'sunny', available: true },
-]
-
-function formatDateLabel(isoDate) {
-  if (!isoDate) return null
-  const [year, month, day] = isoDate.split('-').map(Number)
-  const date = new Date(year, month - 1, day)
-  return date.toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric' })
-}
+import { useSlotAvailability } from '../../hooks/useSlotAvailability.js'
+import { formatIsoDateLabel, formatPrice } from '../../lib/format.js'
+import { validateDateLocationForm, isValid, getBookingDateBounds, FIELD_LIMITS } from '../../utils/validation.js'
 
 export default function DateLocation() {
-  const { booking, hasService, hasPetAndCustomer, setLocation, setSchedule } = useBooking()
+  const { booking, service, hasService, hasPetAndCustomer, catalogLoading, setLocation, setSchedule } = useBooking()
   const navigate = useNavigate()
 
   const [location, setLocationLocal] = useState(booking.location)
@@ -34,24 +24,34 @@ export default function DateLocation() {
   // Recomputed on every mount so "today" stays accurate for long-lived sessions.
   const { min: minDate, max: maxDate } = getBookingDateBounds()
 
+  const { availability, checking, error: availabilityError } = useSlotAvailability(service?.slug, isoDate)
+
   useEffect(() => {
+    if (catalogLoading) return
     if (!hasService) navigate('/booking/service', { replace: true })
     else if (!hasPetAndCustomer) navigate('/booking/pet-info', { replace: true })
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [hasService, hasPetAndCustomer])
+  }, [hasService, hasPetAndCustomer, catalogLoading])
+
+  // Drop a selected slot that turns out to be unavailable on the chosen date.
+  useEffect(() => {
+    if (time && availability[time] === false) setTime(null)
+  }, [availability, time])
 
   const updateLocation = (field) => (e) => setLocationLocal((l) => ({ ...l, [field]: e.target.value }))
 
   const handleContinue = () => {
     const validationErrors = validateDateLocationForm({ location, schedule: { isoDate, time } })
+    if (time && availability[time] === false) validationErrors.time = 'This time is no longer available. Please choose another.'
     setErrors(validationErrors)
     if (!isValid(validationErrors)) return
 
     setLocation(location)
-    setSchedule({ date: formatDateLabel(isoDate), isoDate, time })
+    setSchedule({ date: formatIsoDateLabel(isoDate), isoDate, time })
     navigate('/booking/review')
   }
 
+  if (catalogLoading) return <LoadingState fullPage />
   if (!hasService || !hasPetAndCustomer) return null
 
   return (
@@ -75,18 +75,30 @@ export default function DateLocation() {
                 name="address"
                 required
                 icon="location_on"
+                autoComplete="street-address"
                 placeholder="123 Main St, Richmond, VA"
+                maxLength={FIELD_LIMITS.address}
                 value={location.address}
                 onChange={updateLocation('address')}
                 error={errors.address}
               />
               <div className="grid grid-cols-2 gap-gutter">
-                <FormField label="Apt / Suite (Optional)" name="apt" placeholder="Apt 4B" value={location.apt} onChange={updateLocation('apt')} />
+                <FormField
+                  label="Apt / Suite (Optional)"
+                  name="apt"
+                  placeholder="Apt 4B"
+                  maxLength={FIELD_LIMITS.apt}
+                  value={location.apt}
+                  onChange={updateLocation('apt')}
+                  error={errors.apt}
+                />
                 <FormField
                   label="ZIP Code"
                   name="zip"
                   required
+                  autoComplete="postal-code"
                   placeholder="23219"
+                  maxLength={10}
                   value={location.zip}
                   onChange={updateLocation('zip')}
                   error={errors.zip}
@@ -103,56 +115,20 @@ export default function DateLocation() {
                 required
                 min={minDate}
                 max={maxDate}
+                hint="Times are shown in Virginia (Eastern) time."
                 value={isoDate}
                 onChange={(e) => setIsoDate(e.target.value)}
                 error={errors.date}
               />
             </div>
 
-            <div className="space-y-md">
-              <h2 className="font-headline-sm text-headline-sm text-on-surface" id="timeSlots-label">
-                Available Times
-              </h2>
-              <div
-                role="radiogroup"
-                aria-labelledby="timeSlots-label"
-                aria-required="true"
-                aria-invalid={errors.time ? 'true' : undefined}
-                aria-describedby={errors.time ? 'timeSlots-error' : undefined}
-                className="grid grid-cols-2 gap-sm"
-              >
-                {TIME_SLOTS.map((slot) => {
-                  const selected = time === slot.value
-                  return (
-                    <button
-                      type="button"
-                      role="radio"
-                      aria-checked={selected}
-                      aria-disabled={!slot.available || undefined}
-                      key={slot.value}
-                      disabled={!slot.available}
-                      onClick={() => setTime(slot.value)}
-                      className={`py-3 px-4 rounded-lg font-body-md text-body-md flex items-center justify-center gap-2 transition-colors ${
-                        !slot.available
-                          ? 'border border-outline-variant/30 bg-surface-container-lowest text-on-surface-variant opacity-50 cursor-not-allowed line-through'
-                          : selected
-                          ? 'border-2 border-primary bg-primary-container text-on-primary-container font-bold'
-                          : 'border border-outline-variant/30 bg-surface-container-lowest text-on-surface hover:border-primary'
-                      }`}
-                    >
-                      <Icon name={slot.icon} className="text-[20px]" />
-                      {slot.value}
-                      {!slot.available && <span className="sr-only"> (unavailable)</span>}
-                    </button>
-                  )
-                })}
-              </div>
-              {errors.time && (
-                <p id="timeSlots-error" role="alert" className="font-body-sm text-body-sm text-error">
-                  {errors.time}
-                </p>
-              )}
-            </div>
+            <TimeSlotGroup value={time} onChange={setTime} availability={availability} checking={checking} error={errors.time} />
+            {availabilityError && (
+              <p className="font-body-sm text-body-sm text-on-surface-variant flex items-center gap-xs">
+                <Icon name="info" className="text-[18px]" />
+                {availabilityError} You can still continue; we&apos;ll confirm availability when you book.
+              </p>
+            )}
           </section>
 
           <aside className="lg:col-span-5">
@@ -160,14 +136,12 @@ export default function DateLocation() {
               <h2 className="font-headline-sm text-headline-sm text-on-background border-b border-outline-variant pb-4">Booking Summary</h2>
               <div className="flex justify-between items-start">
                 <div>
-                  <h3 className="font-body-md text-body-md font-semibold text-on-background">
-                    {booking.service?.name ?? 'No service selected'}
-                  </h3>
+                  <h3 className="font-body-md text-body-md font-semibold text-on-background">{service?.name ?? 'No service selected'}</h3>
                   <p className="font-body-sm text-body-sm text-on-surface-variant">
                     For {booking.pet.name || '—'} {booking.pet.breed ? `(${booking.pet.breed})` : ''}
                   </p>
                 </div>
-                <span className="font-body-md text-body-md font-bold text-on-background">{booking.service?.priceLabel ?? '—'}</span>
+                <span className="font-body-md text-body-md font-bold text-on-background">{service?.priceLabel ?? '—'}</span>
               </div>
               <div className="flex gap-3">
                 <div className="w-10 h-10 rounded-lg bg-surface flex items-center justify-center text-primary">
@@ -181,7 +155,7 @@ export default function DateLocation() {
               <div className="border-t border-outline-variant pt-4 mt-2 flex justify-between items-center" aria-live="polite">
                 <span className="font-body-lg text-body-lg font-semibold text-on-background">Total Estimated Price</span>
                 <span className="font-headline-md text-headline-md font-bold text-primary">
-                  {booking.service ? `$${booking.service.price}.00 USD` : '—'}
+                  {service ? `${formatPrice(service.price)} USD` : '—'}
                 </span>
               </div>
             </div>

@@ -1,9 +1,4 @@
-const SIZES = [
-  { value: 'small', label: 'Small', hint: '< 20 lbs' },
-  { value: 'medium', label: 'Medium', hint: '21-50 lbs' },
-  { value: 'large', label: 'Large', hint: '51-90 lbs' },
-  { value: 'giant', label: 'Giant', hint: '90+ lbs' },
-]
+import { PET_SIZES as SIZES } from '../../data/petOptions.js'
 
 export default function SizeChipGroup({ value, onChange, error }) {
   const errorId = 'petSize-error'

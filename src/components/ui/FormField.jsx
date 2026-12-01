@@ -36,10 +36,17 @@ export default function FormField({
   maxLength,
   min,
   max,
+  step,
+  autoComplete,
+  readOnly = false,
+  disabled = false,
+  hint,
 }) {
   const inputId = `field-${name}`
   const errorId = `${inputId}-error`
-  const describedBy = error ? errorId : undefined
+  const hintId = `${inputId}-hint`
+  const describedBy = [error ? errorId : null, hint ? hintId : null].filter(Boolean).join(' ') || undefined
+  const stateClasses = readOnly || disabled ? 'opacity-70 cursor-not-allowed' : ''
 
   return (
     <div className={`space-y-xs ${className}`}>
@@ -60,10 +67,13 @@ export default function FormField({
             onChange={onChange}
             placeholder={placeholder}
             rows={rows}
+            maxLength={maxLength}
+            readOnly={readOnly}
+            disabled={disabled}
             aria-invalid={error ? 'true' : undefined}
             aria-describedby={describedBy}
             aria-required={required || undefined}
-            className={`${baseInputClasses} ${borderClasses(error)} resize-none`}
+            className={`${baseInputClasses} ${borderClasses(error)} ${stateClasses} resize-none`}
           />
         ) : type === 'select' ? (
           <select
@@ -71,10 +81,11 @@ export default function FormField({
             name={name}
             value={value}
             onChange={onChange}
+            disabled={disabled}
             aria-invalid={error ? 'true' : undefined}
             aria-describedby={describedBy}
             aria-required={required || undefined}
-            className={`${baseInputClasses} ${borderClasses(error)} appearance-none ${icon ? 'pl-10' : ''}`}
+            className={`${baseInputClasses} ${borderClasses(error)} ${stateClasses} appearance-none ${icon ? 'pl-10' : ''}`}
           >
             <option value="" disabled>
               {placeholder || 'Select an option'}
@@ -97,16 +108,25 @@ export default function FormField({
             maxLength={maxLength}
             min={min}
             max={max}
+            step={step}
+            autoComplete={autoComplete}
+            readOnly={readOnly}
+            disabled={disabled}
             aria-invalid={error ? 'true' : undefined}
             aria-describedby={describedBy}
             aria-required={required || undefined}
-            className={`${baseInputClasses} ${borderClasses(error)} ${icon ? 'pl-10' : ''}`}
+            className={`${baseInputClasses} ${borderClasses(error)} ${stateClasses} ${icon ? 'pl-10' : ''}`}
           />
         )}
         {type === 'select' && (
           <Icon name="expand_more" className="absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none text-on-surface-variant" />
         )}
       </div>
+      {hint && (
+        <p id={hintId} className="font-body-sm text-body-sm text-on-surface-variant">
+          {hint}
+        </p>
+      )}
       {error && (
         <p id={errorId} role="alert" className="font-body-sm text-body-sm text-error">
           {error}

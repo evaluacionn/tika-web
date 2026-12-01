@@ -2,7 +2,12 @@
  * Small dependency-free frontend validation helpers for the booking forms.
  * Each validate* function returns an { fieldName: 'error message' } object —
  * empty object means the step is valid.
+ *
+ * These rules mirror the CHECK constraints in
+ * supabase/migrations/20261125000000_initial_schema.sql. The database
+ * enforces them again; validating here only gives faster feedback.
  */
+import { toVirginiaIsoDate } from '../lib/format.js'
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
 
@@ -12,6 +17,25 @@ const PHONE_ALLOWED_CHARS_RE = /^[\d\s()+.-]+$/
 // Reasonable US/Virginia prototype rule: a 10-digit US number, optionally
 // prefixed with the "+1" / "1" country code.
 export const PHONE_MAX_LENGTH = 20
+
+// Maximum lengths of the matching database columns.
+export const FIELD_LIMITS = {
+  petName: 60,
+  petBreed: 80,
+  petNotes: 1000,
+  customerName: 100,
+  address: 200,
+  apt: 40,
+  reason: 500,
+}
+
+export const PASSWORD_MIN_LENGTH = 8
+
+// True if `value` has at most `decimals` decimal places (float-safe).
+function hasMaxDecimals(value, decimals) {
+  const scaled = value * 10 ** decimals
+  return Math.abs(scaled - Math.round(scaled)) < 1e-6
+}
 
 export function isValidUSPhone(rawPhone) {
   const phone = (rawPhone ?? '').trim()
@@ -24,33 +48,51 @@ export function isValidUSPhone(rawPhone) {
   return false
 }
 
+export const isValidEmail = (email) => EMAIL_RE.test((email ?? '').trim())
+
 /**
  * Dynamic min/max bounds for the booking date picker: no dates before
- * today, and no more than `windowDays` days in the future.
+ * today, and no more than `windowDays` days in the future. "Today" is the
+ * Virginia calendar date, the same one the database uses.
  */
 export function getBookingDateBounds(referenceDate = new Date(), windowDays = 90) {
-  const toISODate = (d) => {
-    const year = d.getFullYear()
-    const month = String(d.getMonth() + 1).padStart(2, '0')
-    const day = String(d.getDate()).padStart(2, '0')
-    return `${year}-${month}-${day}`
-  }
-
-  const min = toISODate(referenceDate)
-  const maxDate = new Date(referenceDate)
-  maxDate.setDate(maxDate.getDate() + windowDays)
-  const max = toISODate(maxDate)
+  const min = toVirginiaIsoDate(referenceDate)
+  const [year, month, day] = min.split('-').map(Number)
+  const maxDate = new Date(Date.UTC(year, month - 1, day + windowDays))
+  const max = maxDate.toISOString().slice(0, 10)
 
   return { min, max }
 }
 
-export function validatePetCustomerForm({ pet, customer }) {
+export function validatePetFields(pet) {
   const errors = {}
 
   if (!pet.name?.trim()) errors.petName = 'Pet name is required.'
+  else if (pet.name.trim().length > FIELD_LIMITS.petName) errors.petName = `Use at most ${FIELD_LIMITS.petName} characters.`
+
   if (!pet.size) errors.petSize = 'Please select a size.'
 
+  if (pet.breed?.trim().length > FIELD_LIMITS.petBreed) errors.petBreed = `Use at most ${FIELD_LIMITS.petBreed} characters.`
+
+  if (pet.age !== '' && pet.age != null) {
+    const age = Number(pet.age)
+    if (!Number.isFinite(age) || age < 0 || age > 30 || !hasMaxDecimals(age, 1)) {
+      errors.petAge = 'Enter an age between 0 and 30 (one decimal at most).'
+    }
+  }
+
+  if (pet.notes?.trim().length > FIELD_LIMITS.petNotes) errors.petNotes = `Use at most ${FIELD_LIMITS.petNotes} characters.`
+
+  return errors
+}
+
+export function validateCustomerFields(customer) {
+  const errors = {}
+
   if (!customer.name?.trim()) errors.customerName = 'Full name is required.'
+  else if (customer.name.trim().length > FIELD_LIMITS.customerName) {
+    errors.customerName = `Use at most ${FIELD_LIMITS.customerName} characters.`
+  }
 
   if (!customer.phone?.trim()) {
     errors.customerPhone = 'Phone number is required.'
@@ -60,22 +102,36 @@ export function validatePetCustomerForm({ pet, customer }) {
 
   if (!customer.email?.trim()) {
     errors.customerEmail = 'Email is required.'
-  } else if (!EMAIL_RE.test(customer.email.trim())) {
+  } else if (!isValidEmail(customer.email)) {
     errors.customerEmail = 'Enter a valid email address.'
   }
 
   return errors
 }
 
-export function validateDateLocationForm({ location, schedule }) {
+export function validatePetCustomerForm({ pet, customer }) {
+  return { ...validatePetFields(pet), ...validateCustomerFields(customer) }
+}
+
+export function validateAddressFields(location) {
   const errors = {}
 
   if (!location.address?.trim()) errors.address = 'Street address is required.'
+  else if (location.address.trim().length > FIELD_LIMITS.address) errors.address = `Use at most ${FIELD_LIMITS.address} characters.`
+
+  if (location.apt?.trim().length > FIELD_LIMITS.apt) errors.apt = `Use at most ${FIELD_LIMITS.apt} characters.`
+
   if (!location.zip?.trim()) {
     errors.zip = 'ZIP code is required.'
   } else if (!/^\d{5}(-\d{4})?$/.test(location.zip.trim())) {
     errors.zip = 'Enter a valid ZIP code.'
   }
+
+  return errors
+}
+
+export function validateScheduleFields(schedule) {
+  const errors = {}
 
   if (!schedule.isoDate) {
     errors.date = 'Please select a date.'
@@ -90,6 +146,55 @@ export function validateDateLocationForm({ location, schedule }) {
 
   if (!schedule.time) errors.time = 'Please select a time slot.'
 
+  return errors
+}
+
+export function validateDateLocationForm({ location, schedule }) {
+  return { ...validateAddressFields(location), ...validateScheduleFields(schedule) }
+}
+
+export function validateSignIn({ email, password }) {
+  const errors = {}
+  if (!isValidEmail(email)) errors.email = 'Enter a valid email address.'
+  if (!password) errors.password = 'Password is required.'
+  return errors
+}
+
+export function validateNewPassword({ password, confirmPassword }) {
+  const errors = {}
+  if (!password || password.length < PASSWORD_MIN_LENGTH) {
+    errors.password = `Use at least ${PASSWORD_MIN_LENGTH} characters.`
+  }
+  if (confirmPassword !== password) errors.confirmPassword = 'Passwords do not match.'
+  return errors
+}
+
+export function validateSignUp({ fullName, email, password, confirmPassword }) {
+  const errors = { ...validateNewPassword({ password, confirmPassword }) }
+  if (!fullName?.trim()) errors.fullName = 'Full name is required.'
+  else if (fullName.trim().length > FIELD_LIMITS.customerName) errors.fullName = `Use at most ${FIELD_LIMITS.customerName} characters.`
+  if (!isValidEmail(email)) errors.email = 'Enter a valid email address.'
+  return errors
+}
+
+// Admin service form — mirrors the CHECK constraints of public.services.
+export function validateServiceForm(values) {
+  const errors = {}
+  if (!/^[a-z0-9]+(-[a-z0-9]+)*$/.test(values.slug ?? '')) errors.slug = 'Use lowercase letters, numbers and single hyphens.'
+  if (!values.name?.trim() || values.name.trim().length > 80) errors.name = 'Name is required (max 80 characters).'
+  if ((values.tagline ?? '').length > 200) errors.tagline = 'Use at most 200 characters.'
+  const price = Number(values.price)
+  if (!Number.isFinite(price) || price <= 0 || price > 10000 || !hasMaxDecimals(price, 2)) {
+    errors.price = 'Enter a price between 0.01 and 10000 (two decimals at most).'
+  }
+  const minutes = Number(values.durationMinutes)
+  if (!Number.isInteger(minutes) || minutes < 15 || minutes > 480) errors.durationMinutes = 'Enter whole minutes between 15 and 480.'
+  if ((values.durationLabel ?? '').length > 40) errors.durationLabel = 'Use at most 40 characters.'
+  if ((values.durationShort ?? '').length > 20) errors.durationShort = 'Use at most 20 characters.'
+  if ((values.badge ?? '').length > 40) errors.badge = 'Use at most 40 characters.'
+  const features = (values.features ?? '').split('\n').map((f) => f.trim()).filter(Boolean)
+  if (features.length > 12) errors.features = 'Use at most 12 features (one per line).'
+  if (!Number.isInteger(Number(values.sortOrder))) errors.sortOrder = 'Enter a whole number.'
   return errors
 }
 
