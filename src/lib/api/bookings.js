@@ -111,10 +111,13 @@ export async function getStatusHistory(bookingId) {
 // --- staff / admin ------------------------------------------------------------
 
 // RLS returns only the assigned bookings to staff and every booking to admins.
-export async function listDashboardBookings({ from, to, ascending = true, limit = 200 } = {}) {
+// `excludeStatuses` only narrows the list (e.g. Upcoming hides cancelled ones);
+// it is not an access rule.
+export async function listDashboardBookings({ from, to, ascending = true, limit = 200, excludeStatuses = [] } = {}) {
   let query = supabase.from('bookings').select(DASHBOARD_COLUMNS).order('scheduled_start', { ascending }).limit(limit)
   if (from) query = query.gte('scheduled_start', from.toISOString())
   if (to) query = query.lt('scheduled_start', to.toISOString())
+  if (excludeStatuses.length) query = query.not('status', 'in', `(${excludeStatuses.join(',')})`)
   const { data, error } = await query
   if (error) throw error
   return data

@@ -12,8 +12,11 @@ import { toVirginiaIsoDate } from '../lib/format.js'
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
 
 // Only digits plus common formatting characters are allowed at all
-// (this alone rejects letters, e.g. "abc").
-const PHONE_ALLOWED_CHARS_RE = /^[\d\s()+.-]+$/
+// (this alone rejects letters, e.g. "abc"). Plain ASCII spaces only: the
+// database CHECK (profiles.phone) also accepts other whitespace, but the
+// exact set differs between JavaScript and PostgreSQL, so the stricter
+// common subset guarantees that anything accepted here is accepted there.
+const PHONE_ALLOWED_CHARS_RE = /^[0-9 ()+.-]+$/
 // Reasonable US/Virginia prototype rule: a 10-digit US number, optionally
 // prefixed with the "+1" / "1" country code.
 export const PHONE_MAX_LENGTH = 20
@@ -37,15 +40,15 @@ function hasMaxDecimals(value, decimals) {
   return Math.abs(scaled - Math.round(scaled)) < 1e-6
 }
 
+// Same rule as the profiles.phone CHECK: at most 20 characters, allowed
+// characters only, and 10 digits optionally preceded by the "1" country code.
+// The value is trimmed here and again before saving (updateMyProfile).
 export function isValidUSPhone(rawPhone) {
   const phone = (rawPhone ?? '').trim()
-  if (!phone) return false
+  if (!phone || phone.length > PHONE_MAX_LENGTH) return false
   if (!PHONE_ALLOWED_CHARS_RE.test(phone)) return false
 
-  const digits = phone.replace(/\D/g, '')
-  if (digits.length === 10) return true
-  if (digits.length === 11 && digits.startsWith('1')) return true
-  return false
+  return /^1?[0-9]{10}$/.test(phone.replace(/[^0-9]/g, ''))
 }
 
 export const isValidEmail = (email) => EMAIL_RE.test((email ?? '').trim())

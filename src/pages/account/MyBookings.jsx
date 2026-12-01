@@ -12,6 +12,15 @@ import { toUserMessage } from '../../lib/errors.js'
 import { formatDateShort, formatPrice, formatTime } from '../../lib/format.js'
 
 const ACTIVE_STATUSES = ['pending', 'confirmed', 'on_the_way', 'in_progress']
+const IN_SERVICE_STATUSES = ['on_the_way', 'in_progress']
+
+// Upcoming = still active and not over yet. A visit that is under way stays
+// here until it is completed; a pending/confirmed one whose time has passed
+// moves to Past (its status badge still shows what happened).
+function isUpcoming(booking, now) {
+  if (!ACTIVE_STATUSES.includes(booking.status)) return false
+  return IN_SERVICE_STATUSES.includes(booking.status) || new Date(booking.scheduled_end).getTime() > now
+}
 
 export default function MyBookings() {
   const { user } = useAuth()
@@ -37,8 +46,9 @@ export default function MyBookings() {
   }, [load])
 
   const byStart = (a, b) => new Date(a.scheduled_start) - new Date(b.scheduled_start)
-  const upcoming = bookings.filter((b) => ACTIVE_STATUSES.includes(b.status)).sort(byStart) // soonest first
-  const past = bookings.filter((b) => !ACTIVE_STATUSES.includes(b.status)).sort((a, b) => byStart(b, a)) // latest first
+  const now = Date.now()
+  const upcoming = bookings.filter((b) => isUpcoming(b, now)).sort(byStart) // soonest first
+  const past = bookings.filter((b) => !isUpcoming(b, now)).sort((a, b) => byStart(b, a)) // latest first
   const shown = tab === 'upcoming' ? upcoming : past
 
   return (

@@ -76,7 +76,8 @@ export default function DateLocation() {
                 required
                 icon="location_on"
                 autoComplete="street-address"
-                placeholder="123 Main St, Richmond, VA"
+                placeholder="123 Main St, Richmond"
+                hint="Street and city. We only serve Virginia, so there is no need to add the state."
                 maxLength={FIELD_LIMITS.address}
                 value={location.address}
                 onChange={updateLocation('address')}

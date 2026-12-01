@@ -10,6 +10,7 @@ const CONSTRAINT_MESSAGES = {
   bookings_pet_id_fkey: 'This pet has booking history and cannot be deleted.',
   bookings_service_id_fkey: 'This service has bookings and cannot be deleted. Deactivate it instead.',
   services_slug_key: 'Another service already uses that slug.',
+  profiles_phone_check: 'Enter a valid 10-digit US phone number, e.g. (555) 123-4567.',
 }
 
 const TECHNICAL_RE = /violates|constraint|syntax|column|relation|function|schema|JWT|PGRST|duplicate key|null value/i

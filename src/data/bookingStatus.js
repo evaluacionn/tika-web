@@ -18,6 +18,29 @@ export const NEXT_STATUS_ACTION = {
   in_progress: { status: 'completed', label: 'Complete Service' },
 }
 
+// Mirrors private.work_start_margin() in the migration: a groomer may mark
+// "on the way" / "in progress" at most this long before the start time.
+export const WORK_START_MARGIN_MS = 3 * 60 * 60 * 1000
+
+/**
+ * Earliest instant at which the database accepts the next work step
+ * (see public.set_booking_status), or null if there is no next step.
+ * The database re-checks it; this only avoids offering a button that
+ * would be rejected.
+ */
+export function nextActionAvailableAt(booking) {
+  const start = new Date(booking.scheduled_start).getTime()
+  switch (NEXT_STATUS_ACTION[booking.status]?.status) {
+    case 'on_the_way':
+    case 'in_progress':
+      return new Date(start - WORK_START_MARGIN_MS)
+    case 'completed':
+      return new Date(start)
+    default:
+      return null
+  }
+}
+
 // Customers may cancel or change a booking only in these states and more
 // than 24 h before it starts (enforced again by RLS and cancel_booking()).
 export const CUSTOMER_EDITABLE_STATUSES = ['pending', 'confirmed']

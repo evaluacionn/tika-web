@@ -11,8 +11,16 @@ import AdminBookingControls from '../../components/staff/AdminBookingControls.js
 import { useAuth } from '../../context/AuthContext.jsx'
 import { getStatusHistory, listActiveStaff, listDashboardBookings, setBookingStatus } from '../../lib/api/bookings.js'
 import { toUserMessage } from '../../lib/errors.js'
-import { formatDateShort, formatPrice, formatTime, toVirginiaIsoDate, virginiaTimeToDate } from '../../lib/format.js'
-import { NEXT_STATUS_ACTION, STATUS_OPTIONS } from '../../data/bookingStatus.js'
+import {
+  formatDateShort,
+  formatDateTime,
+  formatPrice,
+  formatStreet,
+  formatTime,
+  toVirginiaIsoDate,
+  virginiaTimeToDate,
+} from '../../lib/format.js'
+import { NEXT_STATUS_ACTION, STATUS_OPTIONS, nextActionAvailableAt } from '../../data/bookingStatus.js'
 import { sizeLabel, temperamentLabel } from '../../data/petOptions.js'
 
 /**
@@ -27,6 +35,10 @@ const RANGES = [
   { id: 'all', label: 'All', title: 'All Appointments' },
 ]
 
+// Upcoming lists work still to do: finished and cancelled visits are left
+// out (they remain available under Today, Past and All).
+const UPCOMING_EXCLUDED_STATUSES = ['cancelled', 'completed']
+
 function rangeQuery(range) {
   const todayIso = toVirginiaIsoDate()
   const startOfToday = virginiaTimeToDate(todayIso)
@@ -37,7 +49,7 @@ function rangeQuery(range) {
     case 'today':
       return { from: startOfToday, to: startOfTomorrow }
     case 'upcoming':
-      return { from: startOfToday }
+      return { from: startOfToday, excludeStatuses: UPCOMING_EXCLUDED_STATUSES }
     case 'past':
       return { to: startOfToday, ascending: false }
     default:
@@ -100,6 +112,16 @@ export default function StaffDashboard() {
     })
   }, [bookings, statusFilter, search])
 
+  // Statuses that the current range never returns are not offered as filters.
+  const statusOptions = useMemo(
+    () => (range === 'upcoming' ? STATUS_OPTIONS.filter((o) => !UPCOMING_EXCLUDED_STATUSES.includes(o.value)) : STATUS_OPTIONS),
+    [range]
+  )
+
+  useEffect(() => {
+    if (statusFilter && !statusOptions.some((o) => o.value === statusFilter)) setStatusFilter('')
+  }, [statusFilter, statusOptions])
+
   const selected = filtered.find((b) => b.id === selectedId) ?? filtered[0] ?? null
 
   const handleSelect = (id) => {
@@ -159,7 +181,7 @@ export default function StaffDashboard() {
                   className="bg-surface-container-lowest border border-outline-variant rounded-lg px-sm py-2 font-body-sm text-body-sm focus:ring-1 focus:border-primary focus:ring-primary outline-none"
                 >
                   <option value="">All statuses</option>
-                  {STATUS_OPTIONS.map((o) => (
+                  {statusOptions.map((o) => (
                     <option key={o.value} value={o.value}>
                       {o.label}
                     </option>
@@ -286,8 +308,19 @@ function BookingPanel({ booking, isAdmin, staff, onBack, onChanged }) {
   const canReschedule = isAdmin && ['pending', 'confirmed'].includes(booking.status)
   const { pet, customer } = booking
 
+  // The next step is only enabled once the database would accept it
+  // (Start Trip / Start Service: 3 h before the start; Complete: at the start).
+  const availableAtMs = nextAction ? nextActionAvailableAt(booking)?.getTime() ?? null : null
+  const [now, setNow] = useState(() => Date.now())
+  useEffect(() => {
+    if (availableAtMs == null || availableAtMs <= Date.now()) return undefined
+    const id = setInterval(() => setNow(Date.now()), 30 * 1000)
+    return () => clearInterval(id)
+  }, [availableAtMs])
+  const tooEarly = availableAtMs != null && now < availableAtMs
+
   const handleNextStatus = async () => {
-    if (busy || !nextAction) return
+    if (busy || !nextAction || tooEarly) return
     setBusy(true)
     setError(null)
     try {
@@ -373,13 +406,9 @@ function BookingPanel({ booking, isAdmin, staff, onBack, onChanged }) {
           <div className="flex items-start gap-sm">
             <Icon name="location_on" className="text-outline mt-xs" />
             <div>
-              <p className="font-body-md text-body-md text-on-surface">
-                {booking.address_line}
-                {booking.address_apt ? `, ${booking.address_apt}` : ''}
-              </p>
+              <p className="font-body-md text-body-md text-on-surface">{formatStreet(booking)}</p>
               <p className="font-body-sm text-body-sm text-on-surface-variant">
-                {booking.city ? `${booking.city}, ` : ''}
-                {booking.state} {booking.zip}
+                {booking.state || 'VA'} {booking.zip}
               </p>
             </div>
           </div>
@@ -442,25 +471,34 @@ function BookingPanel({ booking, isAdmin, staff, onBack, onChanged }) {
       )}
 
       {(canReschedule || nextAction) && (
-        <div className="mt-auto pt-md flex gap-sm">
-          {canReschedule && (
-            <button
-              type="button"
-              onClick={() => setShowReschedule((v) => !v)}
-              className="flex-1 bg-surface-container-high text-primary font-body-md text-body-md py-sm rounded-lg hover:bg-surface-variant transition-colors"
-            >
-              Reschedule
-            </button>
-          )}
-          {nextAction && (
-            <button
-              type="button"
-              onClick={handleNextStatus}
-              disabled={busy}
-              className="flex-1 bg-primary text-on-primary font-body-md text-body-md py-sm rounded-lg hover:bg-primary-container hover:text-on-primary-container transition-colors shadow-sm disabled:opacity-50"
-            >
-              {busy ? 'Updating…' : nextAction.label}
-            </button>
+        <div className="mt-auto pt-md flex flex-col gap-xs">
+          <div className="flex gap-sm">
+            {canReschedule && (
+              <button
+                type="button"
+                onClick={() => setShowReschedule((v) => !v)}
+                className="flex-1 bg-surface-container-high text-primary font-body-md text-body-md py-sm rounded-lg hover:bg-surface-variant transition-colors"
+              >
+                Reschedule
+              </button>
+            )}
+            {nextAction && (
+              <button
+                type="button"
+                onClick={handleNextStatus}
+                disabled={busy || tooEarly}
+                aria-describedby={tooEarly ? `nextActionHint-${booking.id}` : undefined}
+                className="flex-1 bg-primary text-on-primary font-body-md text-body-md py-sm rounded-lg hover:bg-primary-container hover:text-on-primary-container transition-colors shadow-sm disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:bg-primary disabled:hover:text-on-primary"
+              >
+                {busy ? 'Updating…' : nextAction.label}
+              </button>
+            )}
+          </div>
+          {nextAction && tooEarly && (
+            <p id={`nextActionHint-${booking.id}`} className="font-body-sm text-body-sm text-on-surface-variant flex items-center gap-xs">
+              <Icon name="schedule" className="text-[18px]" />
+              {nextAction.label} available from {formatDateTime(availableAtMs)} (Virginia time).
+            </p>
           )}
         </div>
       )}

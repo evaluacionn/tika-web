@@ -11,7 +11,7 @@ import { useAuth } from '../../context/AuthContext.jsx'
 import { createPet, updateMyProfile, updatePet } from '../../lib/api/account.js'
 import { createBooking } from '../../lib/api/bookings.js'
 import { toUserMessage } from '../../lib/errors.js'
-import { formatPrice } from '../../lib/format.js'
+import { formatAddress, formatPrice } from '../../lib/format.js'
 import { sizeLabel } from '../../data/petOptions.js'
 import { validateDateLocationForm, validatePetCustomerForm, isValid } from '../../utils/validation.js'
 
@@ -163,8 +163,7 @@ export default function ReviewConfirm() {
               </p>
               <p className="font-body-sm text-body-sm text-on-surface-variant">Address</p>
               <p className="font-body-md text-body-md text-on-surface">
-                {location.address}
-                {location.apt ? `, ${location.apt}` : ''}, VA {location.zip}
+                {formatAddress({ address_line: location.address, address_apt: location.apt, zip: location.zip })}
               </p>
             </SummaryCard>
           </div>

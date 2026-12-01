@@ -12,7 +12,7 @@ import RescheduleForm from '../../components/booking/RescheduleForm.jsx'
 import { useAuth } from '../../context/AuthContext.jsx'
 import { cancelBooking, getMyBooking, getStatusHistory, updateBookingAddress } from '../../lib/api/bookings.js'
 import { toUserMessage } from '../../lib/errors.js'
-import { formatDateLong, formatPrice, formatTime } from '../../lib/format.js'
+import { formatAddress, formatDateLong, formatPrice, formatTime } from '../../lib/format.js'
 import { canCustomerChange } from '../../data/bookingStatus.js'
 import { sizeLabel } from '../../data/petOptions.js'
 import { validateAddressFields, isValid, FIELD_LIMITS } from '../../utils/validation.js'
@@ -94,7 +94,7 @@ export default function BookingDetail() {
               <Item
                 icon="location_on"
                 label="Address"
-                value={`${booking.address_line}${booking.address_apt ? `, ${booking.address_apt}` : ''}, VA ${booking.zip}`}
+                value={formatAddress(booking)}
               />
               <Item icon="payments" label="Price" value={`${formatPrice(booking.price)} USD`} />
               <Item

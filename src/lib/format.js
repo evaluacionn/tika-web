@@ -88,6 +88,25 @@ export function virginiaTimeToDate(isoDate, hhmm = '00:00') {
   return new Date(guess - (asIfUtc - guess))
 }
 
+// The booking form has a single street field, and some customers end it
+// with the state (", VA", " VA 23219", ", Virginia"). The state and ZIP are
+// stored in their own columns, so that suffix is dropped when displaying.
+// Display only: the stored address is never modified.
+const TRAILING_STATE_RE = /(?:,\s*|\s+)VA\.?(?:\s+\d{5}(?:-\d{4})?)?\s*$|,\s*Virginia(?:\s+\d{5}(?:-\d{4})?)?\s*$/i
+
+// "123 Main St, Richmond, Apt 4B" — street (without a typed state), apt, city.
+export function formatStreet({ address_line, address_apt, city } = {}) {
+  const raw = (address_line ?? '').trim()
+  const street = raw.replace(TRAILING_STATE_RE, '').replace(/[\s,]+$/, '') || raw
+  return [street, address_apt?.trim(), city?.trim()].filter(Boolean).join(', ')
+}
+
+// "123 Main St, Richmond, Apt 4B, VA 23219" — single-line address.
+export function formatAddress(address = {}) {
+  const region = [address.state || 'VA', address.zip?.trim()].filter(Boolean).join(' ')
+  return [formatStreet(address), region].filter(Boolean).join(', ')
+}
+
 // '09:00 AM' -> '09:00:00' (format returned by Postgres `time`).
 export function to24h(slot) {
   const match = /^(\d{1,2}):(\d{2})\s*(AM|PM)$/i.exec((slot ?? '').trim())

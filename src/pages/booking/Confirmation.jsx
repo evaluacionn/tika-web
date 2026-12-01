@@ -8,7 +8,7 @@ import StatusBadge from '../../components/ui/StatusBadge.jsx'
 import { useAuth } from '../../context/AuthContext.jsx'
 import { getMyBooking } from '../../lib/api/bookings.js'
 import { toUserMessage } from '../../lib/errors.js'
-import { formatDateLong, formatPrice, formatTime } from '../../lib/format.js'
+import { formatAddress, formatDateLong, formatPrice, formatTime } from '../../lib/format.js'
 
 /**
  * Shown only after Supabase stored the booking. Everything on this page is
@@ -85,7 +85,7 @@ export default function Confirmation() {
                     <Detail
                       icon="location_on"
                       label="Address"
-                      value={`${booking.address_line}${booking.address_apt ? `, ${booking.address_apt}` : ''}, VA ${booking.zip}`}
+                      value={formatAddress(booking)}
                     />
                     <Detail icon="payments" label="Price" value={`${formatPrice(booking.price)} USD`} />
                   </div>
