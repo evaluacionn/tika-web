@@ -159,5 +159,199 @@ await step('4. Rollback restores the initial schema; migration re-applies cleanl
   await runSuite(db)
 })
 
+// 5. Fixtures for manual UI testing (supabase/tests/seed/tika-test-fixtures.sql).
+const FIXTURES = read('tests', 'seed', 'tika-test-fixtures.sql')
+// The five accounts are read from section 0 of the fixtures script, so this
+// test always uses the same addresses as the script itself.
+const FIXTURE_ACCOUNTS = [...FIXTURES.matchAll(/\('(\w+)',\s*'([^']+@tika-test\.invalid)',\s*'(\w+)'\)/g)].map(([, key, email, role]) => [
+  key,
+  email,
+  role,
+  key !== 'groomer2', // groomer 2 starts inactive (README section 2.4)
+])
+if (FIXTURE_ACCOUNTS.length !== 5) throw new Error(`expected 5 accounts in section 0 of the fixtures, found ${FIXTURE_ACCOUNTS.length}`)
+const emailOf = (key) => FIXTURE_ACCOUNTS.find(([k]) => k === key)[1]
+
+async function fixtureDb({ migrate = true, skip = [], extraEmails = [] } = {}) {
+  const db = await freshDb()
+  if (migrate) await db.exec(MIGRATION)
+  const accounts = FIXTURE_ACCOUNTS.filter(([k]) => !skip.includes(k))
+  for (const [k, email, role, active] of accounts) {
+    await db.query(`insert into auth.users (id, email) values (gen_random_uuid(), $1)`, [email])
+    await db.query(`update public.profiles set role = $2, is_active = $3, full_name = $4, phone = '(555) 010-0001' where email = $1`, [
+      email,
+      role,
+      active,
+      `Test ${k}`,
+    ])
+  }
+  for (const email of extraEmails) await db.query(`insert into auth.users (id, email) values (gen_random_uuid(), $1)`, [email])
+  return db
+}
+
+const scalar = async (db, sql, params = []) => Object.values((await db.query(sql, params)).rows[0])[0]
+const uid = (db, k) => scalar(db, `select id::text from public.profiles where email = $1`, [emailOf(k)])
+
+// Runs `sql` as a simulated API user (same technique as the SQL suite).
+async function asUser(db, userId, sql) {
+  await db.exec('begin')
+  await db.query(`select set_config('role', 'authenticated', true), set_config('request.jwt.claims', $1, true)`, [
+    JSON.stringify({ sub: userId, role: 'authenticated' }),
+  ])
+  try {
+    return (await db.query(sql)).rows
+  } finally {
+    await db.exec('rollback')
+  }
+}
+async function asAnon(db, sql) {
+  await db.exec('begin')
+  await db.query(`select set_config('role', 'anon', true), set_config('request.jwt.claims', '{"role":"anon"}', true)`)
+  try {
+    return (await db.query(sql)).rows
+  } finally {
+    await db.exec('rollback')
+  }
+}
+
+await step('5a. Fixtures refuse a database with any non-test account (nothing changed)', async () => {
+  const db = await fixtureDb({ extraEmails: ['real.person@example.com'] })
+  await expectError(db, FIXTURES, /TIKA fixtures aborted, nothing was changed: 1 account\(s\) in auth\.users outside @tika-test\.invalid; 1 profile/)
+  assert((await scalar(db, `select count(*)::int from public.bookings`)) === 0, 'bookings were created')
+  assert((await scalar(db, `select count(*)::int from public.pets`)) === 0, 'pets were created')
+})
+
+await step('5b. Fixtures require the five expected accounts, roles and the migration', async () => {
+  await expectError(await fixtureDb({ skip: ['customer_b'] }), FIXTURES, /missing test account customer_b/)
+  const wrongRole = await fixtureDb()
+  await wrongRole.query(`update public.profiles set role = 'customer' where email = $1`, [emailOf('groomer1')])
+  await expectError(wrongRole, FIXTURES, /groomer1 has role customer, expected staff/)
+  await expectError(await fixtureDb({ migrate: false }), FIXTURES, /migration 20261201120000 is not applied/)
+})
+
+await step('5c. Fixtures run twice and give each role the expected view', async () => {
+  const db = await fixtureDb()
+  await db.exec(FIXTURES)
+  await db.exec(FIXTURES) // re-runnable: previous fixture rows are replaced
+  const fixtureBookings = await scalar(db, `select count(*)::int from public.bookings where address_line = '1 Fixture Way, Richmond'`)
+  assert(fixtureBookings === 7, `fixture bookings: ${fixtureBookings}`)
+
+  const a = await uid(db, 'customer_a')
+  const b = await uid(db, 'customer_b')
+  const g1 = await uid(db, 'groomer1')
+  assert((await scalar(db, `select private.active_booking_count($1)`, [a])) === 3, 'customer A must have 3 active bookings')
+  assert((await scalar(db, `select private.pet_count($1)`, [b])) === 9, 'customer B must have 9 pets')
+
+  const groomerCompleted = await asUser(db, g1, `select count(*)::int n from public.bookings where status = 'completed'`)
+  assert(groomerCompleted[0].n === 1, `groomer sees ${groomerCompleted[0].n} completed visits (expected only the 2-day-old one)`)
+  const cancelled = await asUser(db, g1, `select * from public.list_my_cancelled_assignments()`)
+  assert(cancelled.length === 1 && !('customer_id' in cancelled[0]) && !('address_line' in cancelled[0]), 'cancelled list')
+  const groomerSeesCancelled = await asUser(db, g1, `select count(*)::int n from public.bookings where status = 'cancelled'`)
+  assert(groomerSeesCancelled[0].n === 0, 'groomer must not read cancelled bookings directly')
+
+  const adjustments = await asUser(
+    db,
+    a,
+    `select a.* from public.bookings b cross join lateral public.get_my_price_adjustments(b.id) a order by a.new_price`
+  )
+  assert(adjustments.length === 2, `customer A adjustments: ${adjustments.length}`)
+  assert(Object.keys(adjustments[0]).sort().join() === 'adjusted_at,customer_note,new_price,old_price', 'no internal reason for customers')
+  assert(adjustments[0].customer_note === null && /remove mats/.test(adjustments[1].customer_note), 'customer notes')
+  const otherCustomer = await asUser(db, b, `select count(*)::int n from public.bookings b, public.get_my_price_adjustments(b.id)`)
+  assert(otherCustomer[0].n === 0, 'customer B must not see A adjustments')
+
+  const retiredForA = await asUser(db, a, `select count(*)::int n from public.services where slug = 'fixture-retired-spa'`)
+  const retiredForAnon = await asAnon(db, `select count(*)::int n from public.services where slug = 'fixture-retired-spa'`)
+  assert(retiredForA[0].n === 1 && retiredForAnon[0].n === 0, 'retired service visible to its customer only')
+})
+
+// 6. Staff access is granted per customer / pet by ANY valid booking: it stays
+//    while another one exists and goes with the last one (same expectations as
+//    supabase/tests/api/access.test.mjs, here with the real RLS on PGlite).
+async function runAsCommit(db, userId, sql, params = []) {
+  await db.exec('begin')
+  await db.query(`select set_config('role', 'authenticated', true), set_config('request.jwt.claims', $1, true)`, [
+    JSON.stringify({ sub: userId, role: 'authenticated' }),
+  ])
+  const rows = (await db.query(sql, params)).rows
+  await db.exec('commit')
+  return rows
+}
+
+await step('6. Staff profile access: kept while another valid booking exists, removed with the last', async () => {
+  const db = await fixtureDb()
+  await db.exec(FIXTURES)
+  const [admin, g1, g2, a, b] = await Promise.all(['admin', 'groomer1', 'groomer2', 'customer_a', 'customer_b'].map((k) => uid(db, k)))
+  await db.query(`update public.profiles set is_active = true where id = $1`, [g2])
+
+  const book = async (customer, days, time) => {
+    const pet = await scalar(db, `select id::text from public.pets where owner_id = $1 order by created_at limit 1`, [customer])
+    const [row] = await runAsCommit(
+      db,
+      customer,
+      `select (public.create_booking($1, 'essential-bath', (now() at time zone 'America/New_York')::date + $2::int, $3::time, '1 Local St', '23219')).id::text as id`,
+      [pet, days, time]
+    )
+    return { id: row.id, pet }
+  }
+  const assign = (id, staff) => runAsCommit(db, admin, `select public.assign_booking($1, $2)`, [id, staff])
+  const cancel = (id) => runAsCommit(db, admin, `select public.cancel_booking($1, 'local test')`, [id])
+  const sees = async (staff, table, column, value) =>
+    (await asUser(db, staff, `select count(*)::int n from public.${table} where ${column} = '${value}'`))[0].n > 0
+
+  // Groomer 1 keeps customer A: the fixtures give them other valid bookings.
+  const x = await book(a, 40, '10:30')
+  await assign(x.id, g1)
+  await cancel(x.id)
+  assert(!(await sees(g1, 'bookings', 'id', x.id)), 'g1 must not read the cancelled X')
+  assert(await sees(g1, 'profiles', 'id', a), 'g1 must still read customer A (fixture a_confirmed / a_done_2d)')
+
+  // Groomer 2, no other bookings: two bookings of customer B for the same pet.
+  assert(!(await sees(g2, 'profiles', 'id', b)), 'precondition: g2 must not read customer B')
+  const q1 = await book(b, 41, '09:00')
+  const q2 = await book(b, 42, '09:00')
+  await assign(q1.id, g2)
+  await assign(q2.id, g2)
+  await runAsCommit(db, g2, `select public.update_staff_notes($1, 'note')`, [q1.id])
+  await cancel(q1.id)
+  assert(!(await sees(g2, 'bookings', 'id', q1.id)), 'g2 must not read the cancelled Q1')
+  assert(!(await sees(g2, 'booking_staff_notes', 'booking_id', q1.id)), 'g2 must not read Q1 notes')
+  assert(!(await sees(g2, 'booking_status_history', 'booking_id', q1.id)), 'g2 must not read Q1 history')
+  assert(await sees(g2, 'profiles', 'id', b), 'g2 must still read customer B (Q2 is valid)')
+  assert(await sees(g2, 'pets', 'id', q1.pet), 'g2 must still read the pet (Q2 is valid)')
+  await cancel(q2.id)
+  assert(!(await sees(g2, 'profiles', 'id', b)), 'g2 must no longer read customer B after the last valid booking')
+  assert(!(await sees(g2, 'pets', 'id', q1.pet)), 'g2 must no longer read the pet after the last valid booking')
+})
+
+// 7. Read-only preflight / postflight scripts used for the production release.
+const PREFLIGHT = read('scripts', 'preflight_20261201120000.sql')
+const POSTFLIGHT = read('scripts', 'postflight_20261201120000.sql')
+const notOk = async (db, sql) => (await db.query(sql)).rows.filter((r) => r.ok !== true).map((r) => r.id).join(',')
+// One active groomer, as in the main project (P10 expects at least one).
+const ACTIVE_GROOMER = `
+  insert into auth.users (id, email) values ('d0000000-0000-4000-8000-000000000001', 'g@tika-tests.invalid');
+  update public.profiles set role = 'staff', full_name = 'Groomer' where id = 'd0000000-0000-4000-8000-000000000001';`
+
+await step('7. Preflight / postflight: pass before / after, block when they must', async () => {
+  // Initial schema applied with CRLF line endings, like the main project.
+  const db = new PGlite({ extensions: { btree_gist } })
+  await db.exec(STUB)
+  await db.exec(INITIAL.replace(/\r?\n/g, '\r\n'))
+  await db.exec(ACTIVE_GROOMER)
+  assert((await notOk(db, PREFLIGHT)) === '', 'preflight must pass on the initial schema')
+  await expectError(db, POSTFLIGHT, /does not exist/)
+  await db.exec(MIGRATION)
+  assert((await notOk(db, POSTFLIGHT)) === '', 'postflight must pass after the migration')
+  assert((await notOk(db, PREFLIGHT)) === 'P01,P02,P03,P04,P05,P06', 'preflight must block a second run')
+  await db.exec(ROLLBACK)
+  assert((await notOk(db, PREFLIGHT)) === '', 'preflight must pass again after the rollback')
+
+  const drifted = await freshDb()
+  await drifted.exec(ACTIVE_GROOMER)
+  await drifted.exec(`create or replace function private.booking_capacity() returns integer language sql stable security definer set search_path = '' as $$ select 5 $$;`)
+  assert((await notOk(drifted, PREFLIGHT)) === 'P04', 'preflight must block a drifted function')
+})
+
 console.log(failures ? `\n${failures} step(s) failed.` : '\nAll steps passed.')
 process.exit(failures ? 1 : 0)

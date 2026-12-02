@@ -1,14 +1,18 @@
 # Pruebas de las migraciones de TIKA
 
-Pruebas repetibles de la migración `20261201120000_booking_rules_hardening.sql` (y, de paso, de la inicial). Hay tres niveles:
+Pruebas repetibles de la migración `20261201120000_booking_rules_hardening.sql` (y de la inicial) y del frontend que la usa (Fase 3):
 
 | Nivel | Archivo | Dónde se ejecuta | Qué demuestra |
 |---|---|---|---|
-| 1. Local, sin conexión | [`run-local.mjs`](run-local.mjs) | Tu equipo (PostgreSQL 17 en WebAssembly, PGlite) | Backfill sin efectos secundarios, precondiciones, la batería completa y que el rollback deja el esquema idéntico al inicial |
+| 0. Unitarias del frontend | [`../../tests/unit/`](../../tests/unit/) (`npm run test:unit`) | Tu equipo, sin conexión | Reglas en hora de Virginia (24 h, DST), contadores con la misma definición que la BD, validaciones, mensajes de error y que la degradación solo actúa ante funciones o columnas inexistentes. Fallan si las constantes del frontend y de la migración se separan |
+| 1. Local, sin conexión | [`run-local.mjs`](run-local.mjs) | Tu equipo (PostgreSQL 17 en WebAssembly, PGlite) | Backfill sin efectos secundarios, precondiciones, la batería completa, que el rollback deja el esquema idéntico al inicial, las salvaguardas y el resultado del script de datos ficticios, y que el acceso del staff a un cliente se mantiene con otra reserva válida y se pierde con la última |
 | 2. Batería SQL | [`20261201120000_booking_rules_hardening.test.sql`](20261201120000_booking_rules_hardening.test.sql) | Nivel 1 y **SQL Editor del proyecto de pruebas** | 78 comprobaciones de reglas, RLS, permisos y bloqueos con usuarios simulados. Nunca deja datos |
 | 3. Concurrencia por API | [`api/concurrency.test.mjs`](api/concurrency.test.mjs) | Tu equipo contra el **proyecto de pruebas** | Último horario, límites de reservas y mascotas, desactivación de clientes y retirada de groomers con peticiones simultáneas reales |
+| 4. Acceso y aislamiento por API | [`api/access.test.mjs`](api/access.test.mjs) | Tu equipo contra el **proyecto de pruebas** | Visitante anónimo, cliente frente a cliente, groomer asignado y no asignado, ventana de privacidad del staff (pérdida y mantenimiento del acceso), cuentas desactivadas y llamadas directas a las RPC. Correcta con o sin los datos ficticios |
+| 5. Compatibilidad cruzada | [`api/frontend-compat.test.mjs`](api/frontend-compat.test.mjs) | Tu equipo contra el **proyecto de pruebas**, con y sin la migración | El código real del frontend anterior (Fase 1) y del actual contra la BD nueva y la anterior |
+| Datos ficticios | [`seed/tika-test-fixtures.sql`](seed/tika-test-fixtures.sql) | **SQL Editor del proyecto de pruebas** | Reservas en todos los estados para revisar la interfaz (apartado 4) |
 
-> **Nunca ejecutes los niveles 2 y 3 en el proyecto principal.** La batería SQL deshace todo al terminar, pero bloquea tablas durante unos segundos y crea usuarios temporales. El nivel 3 crea y cancela reservas reales.
+> **Nunca ejecutes los niveles 2 a 5 ni los datos ficticios en el proyecto principal.** La batería SQL deshace todo al terminar, pero bloquea tablas durante unos segundos y crea usuarios temporales. Los niveles 3 a 5 crean y cancelan reservas reales. El script de datos ficticios se niega a ejecutarse si existe cualquier cuenta fuera de `@tika-test.invalid`.
 
 ---
 
@@ -71,7 +75,8 @@ Antes de cada paso, comprueba en la barra superior que estás en **`tika-test`**
 ### 2.4 Cuentas para la prueba de concurrencia
 
 1. **Authentication → Users → Add user → Create new user**, marcando *Auto Confirm User*. Crea cinco cuentas: admin, groomer 1, groomer 2, cliente A y cliente B.
-   - Usa direcciones de un dominio reservado que no recibe correo, por ejemplo `admin@tika-test.invalid`. Con *Auto Confirm User* no se envía ningún correo, así que no hace falta ningún dato personal.
+   - Usa direcciones del dominio reservado `.invalid`, que no recibe correo. Con *Auto Confirm User* no se envía ningún correo, así que no hace falta ningún dato personal.
+   - El script de datos ficticios espera exactamente `admin@tika-test.invalid`, `groomer1@tika-test.invalid`, `groomer2@tika-test.invalid`, `customer-a@tika-test.invalid` y `customer-b@tika-test.invalid`. Si tus cuentas usan otras direcciones del mismo dominio, cámbialas solo en el apartado 0 de ese script.
    - Las contraseñas deben ser nuevas y exclusivas de `tika-test`.
 2. **SQL Editor** (en `tika-test`), sustituyendo los cinco correos:
 
@@ -104,8 +109,15 @@ Antes de cada paso, comprueba en la barra superior que estás en **`tika-test`**
    $env:TIKA_TEST_ADMIN_EMAIL = '<admin>';        $env:TIKA_TEST_ADMIN_PASSWORD = '<contraseña>'
    $env:TIKA_TEST_CUSTOMER_A_EMAIL = '<cliente A>'; $env:TIKA_TEST_CUSTOMER_A_PASSWORD = '<contraseña>'
    $env:TIKA_TEST_CUSTOMER_B_EMAIL = '<cliente B>'; $env:TIKA_TEST_CUSTOMER_B_PASSWORD = '<contraseña>'
-   $env:TIKA_TEST_SECOND_GROOMER_EMAIL = '<groomer 2>'   # sin contraseña: lo gestiona el admin
+   $env:TIKA_TEST_SECOND_GROOMER_EMAIL = '<groomer 2>'
    node supabase/tests/api/concurrency.test.mjs
+   ```
+
+   Los niveles 4 y 5 necesitan además iniciar sesión como los groomers:
+
+   ```powershell
+   $env:TIKA_TEST_GROOMER_EMAIL = '<groomer 1>';  $env:TIKA_TEST_GROOMER_PASSWORD = '<contraseña>'
+   $env:TIKA_TEST_SECOND_GROOMER_PASSWORD = '<contraseña del groomer 2>'
    ```
 
 3. El script se niega a ejecutarse en estos casos:
@@ -129,7 +141,103 @@ Pausa el proyecto (**Project Settings → General → Pause project**) o elimín
 
 ---
 
-## 3. Antes de aplicar en el proyecto principal
+## 3. Pruebas unitarias del frontend
+
+```bash
+npm run test:unit
+```
+
+No necesitan conexión ni dependencias nuevas (`node --test`, Node 20 o posterior).
+
+---
+
+## 4. Datos ficticios para revisar la interfaz (`tika-test`)
+
+1. Comprueba en la barra superior que estás en **`tika-test`**.
+2. Si el cliente A tiene reservas activas creadas a mano, cancélalas. El script lo comprueba y se detiene si las encuentra.
+3. **SQL Editor → New query** → pega `supabase/tests/seed/tika-test-fixtures.sql` → **Run**.
+4. Resultado esperado: una tabla con 7 reservas (`a_done_8d`, `a_done_2d`, `a_confirmed`, `a_pending`, `a_retired`, `a_cancelled` y `b_confirmed`).
+   - Si aparece `TIKA fixtures aborted, nothing was changed: …`, el mensaje dice exactamente qué falta. No se ha cambiado nada.
+5. Puedes repetirlo cuando quieras: primero borra los datos ficticios anteriores (las reservas con dirección `1 Fixture Way, Richmond`, las mascotas `Fixture …` sin reservas y el servicio `fixture-retired-spa`).
+
+Qué deja preparado:
+
+| Cuenta | Datos |
+|---|---|
+| Cliente A | 3 reservas activas (una confirmada con cambio de precio y mensaje, una pendiente con cambio de precio sin mensaje y otra de un servicio ya retirado), una cancelada y dos completadas (hace 2 y 8 días) |
+| Cliente B | 9 mascotas (añadir una más alcanza el límite) y una reserva confirmada |
+| Groomer 1 | Asignado a la confirmada de A, a la de B, a las dos completadas (solo ve la de hace 2 días, con una nota interna) y a la cancelada (aparece en *All* y *Today* si es del día, y con el filtro *Cancelled*, sin datos personales) |
+
+> Las pruebas de los niveles 3 y 4 cancelan reservas y desactivan temporalmente al cliente B, lo que cancela su reserva. Vuelve a ejecutar los datos ficticios después.
+
+---
+
+## 5. Acceso, aislamiento y compatibilidad cruzada (`tika-test`)
+
+Con las variables del apartado 2.5 definidas:
+
+```powershell
+node supabase/tests/api/access.test.mjs
+node supabase/tests/api/frontend-compat.test.mjs
+```
+
+Ciclo completo de compatibilidad. Cubre las cuatro combinaciones: frontend anterior o actual, con la BD nueva o con la anterior.
+
+1. Con la migración aplicada: ejecuta los dos scripts. Deben indicar `database version: enforced`.
+2. En el SQL Editor de `tika-test`, ejecuta `supabase/scripts/rollback_20261201120000_booking_rules_hardening.sql`.
+3. Ejecuta los dos scripts otra vez. Deben indicar `legacy` y pasar también.
+4. Vuelve a aplicar la migración, ejecuta la batería SQL y el script de datos ficticios.
+
+### 5.1 Qué comprueba `access.test.mjs`
+
+El acceso del staff al perfil y a las mascotas de un cliente se concede **por cliente y por mascota**: basta con **cualquier** reserva del groomer que esté dentro de su ventana (confirmada, en camino, en curso, o completada hace menos de 7 días). El Groomer 1 suele tener otras reservas del Cliente A, por los datos ficticios o por las pruebas manuales. Por eso la prueba no da por supuesto que una reserva concreta sea la única que concede acceso:
+
+| Bloque | Cómo se aísla |
+|---|---|
+| 5. Groomer 1 tras cancelar X | El resultado esperado (si sigue viendo al cliente y a la mascota) se **calcula** a partir de las reservas que ve el admin, con la regla aprobada escrita en JavaScript, de forma independiente de las funciones SQL que se prueban. El mensaje indica qué reservas mantienen el acceso. Si una visita completada está saliendo de la ventana de 7 días en ese momento, lo indica con `INFO` y no comprueba ese punto |
+| 6a. Se cancela la última reserva que autoriza | Groomer 2, que no tiene reservas. **Precondición:** no ve al cliente ni a la mascota. Tras asignarle P1 ve la reserva, el cliente, la mascota, las notas y el historial; tras cancelarla ya no ve nada de eso y P1 aparece en su lista de canceladas, sin datos personales |
+| 6b. Queda otra reserva que autoriza | Groomer 2 con Q1 y Q2 del Cliente B, para la misma mascota. Al cancelar Q1 deja de ver Q1, sus notas y su historial, pero **sigue** viendo al cliente y la mascota. Al cancelar Q2 deja de verlos |
+
+Si una precondición falla (por ejemplo, porque el Groomer 2 tiene reservas de una ejecución anterior), la prueba lo indica como `precondition: … — scenario skipped` y cuenta como fallo, en lugar de dar un falso fallo de seguridad.
+
+**Limpieza garantizada.** Aunque falle una comprobación o el script se detenga, al final:
+- cancela todas las reservas que creó, que no se borran;
+- deja al Groomer 2 inactivo y al Cliente B activo;
+- comprueba ese estado final (`restore: final state …`).
+
+La prueba se niega a empezar si el Groomer 2 está activo. Si una ejecución se interrumpe a la fuerza (por ejemplo, cerrando la terminal), desactívalo desde *Admin → Users* antes de repetirla.
+
+La misma regla se comprueba sin conexión, con PGlite, en el paso 6 de `run-local.mjs`.
+
+### 5.2 Compatibilidad
+
+`frontend-compat.test.mjs` carga con Vite los módulos `src/lib/api/*.js` del frontend actual y los de la Fase 1 (sacados de git en `node_modules/.tika-compat/`, ignorado por git). Lo hace con la URL y la clave de `tika-test` solo para ese proceso, y antes de enviar ninguna petición comprueba que ambos apuntan al proyecto de pruebas. Con `TIKA_COMPAT_SELF_CHECK=1` hace solo esa comprobación, sin conexión.
+
+---
+
+## 6. Interfaz contra `tika-test`
+
+1. Crea `.env.test.local` en la raíz con **solo** la URL y la clave *publishable* de `tika-test`:
+
+   ```
+   VITE_SUPABASE_URL=https://<ref-de-tika-test>.supabase.co
+   VITE_SUPABASE_PUBLISHABLE_KEY=<publishable key de tika-test>
+   ```
+
+   - Está ignorado por git (patrón `.env.*`). Compruébalo con `git check-ignore -v .env.test.local`.
+   - No toques `.env.local`.
+2. `npm run dev -- --mode test` y abre `http://localhost:5173/tika-web/`. Vite da prioridad a `.env.test.local` sobre `.env.local` en este modo.
+3. Comprueba que estás en `tika-test`: inicia sesión con `customer-a@tika-test.invalid`. Esa cuenta no existe en el proyecto principal.
+
+---
+
+## 7. Antes de aplicar en el proyecto principal
+
+El procedimiento completo está en [`docs/production-release.md`](../../docs/production-release.md). Usa dos scripts de solo lectura, que se prueban en el paso 7 de `run-local.mjs`:
+
+- [`supabase/scripts/preflight_20261201120000.sql`](../scripts/preflight_20261201120000.sql): antes de aplicar. Las filas `BLOCKING` deben salir con `ok = true`. Incluye la comprobación de huellas de más abajo y las del bloque D.
+- [`supabase/scripts/postflight_20261201120000.sql`](../scripts/postflight_20261201120000.sql): después de aplicar. Todas las filas deben salir con `ok = true`.
+
 
 La migración comprueba por sí misma que las funciones que reemplaza son idénticas a las de la migración inicial, comparando sus cuerpos sin tener en cuenta los espacios. Si alguna difiere, aborta sin cambiar nada. Para comprobarlo de antemano (solo lectura):
 
