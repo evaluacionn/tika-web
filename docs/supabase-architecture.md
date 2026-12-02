@@ -1,10 +1,12 @@
 # Arquitectura de datos con Supabase — TIKA
 
 **Proyecto:** TIKA — Mobile Dog Grooming · **Rama:** `feature/supabase`
-**Estado:** migración inicial (revisión 2) aplicada en el proyecto remoto · migración incremental 2 preparada, **pendiente de aprobación** (sección 10)
+**Estado (2026-12-02):** migración inicial (revisión 2) aplicada en el proyecto principal · migración incremental 2 aplicada y verificada en `tika-test`, **pendiente en producción** (sección 10 y [`production-release.md`](production-release.md))
 **Migraciones:**
 - [`supabase/migrations/20261125000000_initial_schema.sql`](../supabase/migrations/20261125000000_initial_schema.sql) — aplicada; no se modifica.
-- [`supabase/migrations/20261201120000_booking_rules_hardening.sql`](../supabase/migrations/20261201120000_booking_rules_hardening.sql) — no aplicada.
+- [`supabase/migrations/20261201120000_booking_rules_hardening.sql`](../supabase/migrations/20261201120000_booking_rules_hardening.sql) — aplicada en `tika-test`; pendiente en producción.
+
+**Comprobaciones de solo lectura:** [`preflight_20261201120000.sql`](../supabase/scripts/preflight_20261201120000.sql) (antes de aplicar) · [`postflight_20261201120000.sql`](../supabase/scripts/postflight_20261201120000.sql) (después).
 
 **Reversión:**
 - [`supabase/scripts/rollback_initial_schema.sql`](../supabase/scripts/rollback_initial_schema.sql) — destructiva.

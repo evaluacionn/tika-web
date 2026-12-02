@@ -10,7 +10,9 @@ Authorization is enforced in the database with Row Level Security.
 
 - Architecture and security model: [`docs/supabase-architecture.md`](docs/supabase-architecture.md)
 - Implementation, tests and setup: [`docs/supabase-implementation.md`](docs/supabase-implementation.md)
-- Database migration: [`supabase/migrations/`](supabase/migrations/)
+- Database migrations: [`supabase/migrations/`](supabase/migrations/)
+- Tests: [`supabase/tests/README.md`](supabase/tests/README.md) (`npm run test:unit` for the frontend unit tests)
+- Production release procedure: [`docs/production-release.md`](docs/production-release.md)
 
 ## Running it
 
@@ -23,6 +25,7 @@ cp .env.example .env.local   # then fill in the project URL and PUBLISHABLE key
 npm run dev      # http://localhost:5173/tika-web/
 npm run build    # production build to dist/
 npm run preview  # serve the production build locally
+npm run test:unit  # frontend unit tests (no network)
 ```
 
 Only the Supabase **publishable** key goes in `.env.local`. It is public by
@@ -53,13 +56,13 @@ notes, history), `/admin/services` and `/admin/users` (admins only).
 src/
 ├─ lib/             # supabase client, auth redirect handling, API modules, formatting, errors
 ├─ context/          # AuthContext, ServicesContext, BookingContext
-├─ hooks/            # useSlotAvailability
-├─ data/             # images.js and UI option lists (status, pet sizes, time slots)
+├─ hooks/            # useSlotAvailability, useBookingRules, useActiveBookingLimit, useClock
+├─ data/             # booking rules mirrored from the DB, staff list logic, UI option lists
 ├─ utils/            # validation.js
 ├─ components/
 │  ├─ layout/         # TopNavBar, Footer, PublicLayout, BookingHeader, StaffTopBar, AccountLayout, AdminLayout, AuthCard
 │  ├─ auth/           # RequireAuth
-│  ├─ booking/        # StatusHistory, RescheduleForm
+│  ├─ booking/        # StatusHistory, RescheduleForm, PriceAdjustments, ActiveLimitAlert
 │  ├─ account/        # PetForm
 │  ├─ staff/          # StaffNotes, AdminBookingControls
 │  └─ ui/              # Button, ServiceCard, FormField, TimeSlotGroup, StatusBadge, Alert, …

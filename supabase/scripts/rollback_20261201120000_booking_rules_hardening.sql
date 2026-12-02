@@ -23,10 +23,12 @@
 --   * Bookings created, rejected or limited under the new rules are not
 --     revisited.
 --
--- AFTER THE ROLLBACK the deployed frontend must not call the RPCs removed
--- here (get_reschedule_availability, get_my_price_adjustments,
--- list_my_cancelled_assignments). The Phase 1/2 frontend does not; a
--- Phase 3 frontend would have to be rolled back first.
+-- AFTER THE ROLLBACK the deployed frontend keeps working: the Phase 1/2
+-- frontend never calls the RPCs removed here, and the Phase 3 frontend
+-- detects that they are missing and falls back to the previous behaviour
+-- (verified with supabase/tests/api/frontend-compat.test.mjs on both
+-- database versions). A price change WITH a customer message then fails
+-- explicitly instead of dropping the message.
 -- =====================================================================
 
 begin;

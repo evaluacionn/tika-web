@@ -1,7 +1,7 @@
 # Implementación con Supabase — TIKA
 
 **Proyecto:** TIKA — Mobile Dog Grooming · **Materia:** Nuevas Tendencias Web · **Rama:** `feature/supabase`
-**Estado:** integración completa en local · **sin publicar** (sin commit, push, merge ni deploy)
+**Estado (2026-12-02):** Fases 1–3 completas en local y verificadas en `tika-test` · migración inicial aplicada en el proyecto principal · migración 2 **pendiente en producción** · web publicada todavía anterior a Supabase. Procedimiento de publicación: [`production-release.md`](production-release.md)
 **Documentos relacionados:** [`analisis-entidad-crud-seguridad.md`](analisis-entidad-crud-seguridad.md) (análisis CRUD y seguridad) · [`supabase-architecture.md`](supabase-architecture.md) (esquema, RLS y migración)
 
 ---
@@ -276,12 +276,14 @@ La URL de desarrollo debe ser exactamente `http://localhost:5173/tika-web/`, por
 
 ---
 
-## 10. Despliegue futuro en GitHub Pages (no ejecutado)
+## 10. Despliegue en GitHub Pages (no ejecutado)
 
-1. Revisar y aprobar los cambios en `feature/supabase`; hacer commit y *merge* a `main` según el flujo del equipo.
-2. En la máquina que publica, tener `.env.local` con los valores reales: Vite los incrusta en el build (son públicos).
-3. `npm run deploy` (ejecuta `npm run build` y publica `dist/` con `gh-pages`).
-4. Comprobar en `https://evaluacionn.github.io/tika-web/` el catálogo, el inicio de sesión y el enlace de un correo de confirmación.
+El procedimiento completo, con copias de seguridad, preflight, migración, merge, deploy, verificación y rollback, está en [`production-release.md`](production-release.md). Resumen:
+
+1. La migración 2 se aplica primero en la BD principal (la web publicada no usa la BD).
+2. Merge *fast-forward* de `feature/supabase` en `main` y push. `main` no publica nada.
+3. `npm run build` en modo producción (usa `.env.local`; `.env.test.local` no se carga). Se verifica que el paquete apunta a `mqpvmaebgycmzqbmbzym` y no a `tika-test`, y se publica ese mismo `dist` con `npx gh-pages -d dist`.
+4. Las pruebas posteriores están en la sección 11.1 de ese documento. Para volver a la web anterior se republica `gh-pages@fa8aec5`.
 
 `HashRouter` evita los 404 de GitHub Pages al recargar rutas internas. No hace falta `404.html`.
 
@@ -294,17 +296,17 @@ La URL de desarrollo debe ser exactamente `http://localhost:5173/tika-web/`, por
 | 1 | Los enlaces de correo (PKCE) deben abrirse en el **mismo navegador** donde se pidieron | En otro navegador el correo queda confirmado igualmente y la app pide iniciar sesión con un mensaje claro |
 | 2 | La sesión se guarda en `localStorage` (comportamiento estándar del SDK) | Riesgo ante un posible XSS. GitHub Pages no permite cabeceras CSP; se podría añadir una CSP por `<meta>` |
 | 3 | El borrador puede quedar hasta 24 h en `localStorage` si el usuario abandona el registro | Se borra al confirmar, al cerrar sesión o al caducar |
-| 4 | La disponibilidad al reprogramar cuenta la propia reserva | Puede marcar como ocupada su franja actual. Resuelto en la migración 2 con `get_reschedule_availability`; el frontend lo usará en la Fase 3 |
+| 4 | La disponibilidad al reprogramar contaba la propia reserva | **Resuelto** con la migración 2 (`get_reschedule_availability`) y la Fase 3 (`useRescheduleAvailability`) |
 | 5 | La capacidad es conservadora y la disponibilidad orientativa | La BD es quien decide al insertar |
 | 6 | El dashboard carga como máximo 200 citas por rango | Suficiente para el volumen actual; se podría paginar |
 | 7 | Las reservas `pending` vencidas no se cierran solas | El admin las cancela; se podría automatizar con `pg_cron` |
 | 8 | El cliente no ve el nombre del groomer asignado | Decisión de RLS (minimización de datos) |
 | 9 | Sin pagos ni notificaciones por correo de cambios de estado | Fuera del alcance definido |
-| 10 | Las pruebas autenticadas contra el proyecto real están pendientes | Lista de la sección 6.2 |
+| 10 | Las pruebas autenticadas se han hecho en `tika-test` (SQL, concurrencia, acceso, compatibilidad y manuales). En producción quedan las de la sección 11.1 de `production-release.md` | Tras publicar |
 
 ---
 
-## 12. Migración incremental 2 (preparada, no aplicada)
+## 12. Migración incremental 2 (aplicada en `tika-test`, pendiente en producción)
 
 | Archivo | Propósito |
 |---|---|
@@ -321,3 +323,42 @@ La URL de desarrollo debe ser exactamente `http://localhost:5173/tika-web/`, por
 - El staff deja de ver en *Today* y *All* las citas canceladas y las completadas hace más de 7 días.
 - Las franjas a menos de 24 h aparecen como no disponibles para los clientes.
 - Los nuevos límites (4 reservas activas, 10 mascotas, sin groomers activos no hay reservas) se muestran con el mensaje de la base de datos, que ya está en inglés y es apto para el usuario.
+
+---
+
+## 13. Fase 3: frontend de las reglas de la migración 2 (local, no publicado)
+
+**Principio:** la interfaz solo presenta una regla nueva (límites, contadores, antelación de 24 h, mensajes de precio para el cliente, ventana del staff) cuando la base de datos la aplica. Lo detecta `useBookingRules()` con una llamada inocua a `list_my_cancelled_assignments()`:
+
+| Respuesta | Estado |
+|---|---|
+| Éxito o permiso denegado | `enforced` |
+| Función inexistente (`PGRST202`) | `legacy` |
+| Cualquier otra cosa, como un fallo de red | `unknown`, que se trata como "no presentar" y no se guarda en caché |
+
+**Degradación controlada** (`src/lib/schemaSupport.js`). Solo se usa una alternativa cuando la BD dice que no existe esa función o columna concreta. Los errores de autorización, RLS, validación, reglas de negocio y red se propagan siempre.
+
+| Elemento de la migración 2 | Sin la migración |
+|---|---|
+| `get_reschedule_availability` | `get_slot_availability`, el comportamiento anterior |
+| `get_my_price_adjustments` | Sección de cambios de precio oculta |
+| `list_my_cancelled_assignments` | Lista de visitas canceladas oculta |
+| Columna `customer_note` | El admin ve solo el motivo interno y el campo de mensaje se oculta |
+| `admin_adjust_booking_price` con mensaje | **Error explícito, y el precio no cambia.** El mensaje nunca se descarta. Sin mensaje se envían los 3 argumentos originales, válidos en ambas versiones |
+| Columna `duration_minutes` | No se lee. La duración se calcula a partir del horario, que es equivalente por la restricción `bookings_duration_matches_schedule` |
+
+| Área | Archivos |
+|---|---|
+| Reglas y constantes (contrastadas con la migración en las pruebas unitarias) | `src/data/bookingRules.js`, `src/data/accessChange.js` |
+| Compatibilidad y API | `src/lib/schemaSupport.js`, `src/lib/api/capabilities.js`, `src/lib/api/bookings.js`, `src/lib/errors.js` |
+| Hooks | `useBookingRules`, `useActiveBookingLimit` (aviso del límite desde el primer paso), `useRescheduleAvailability` (en `useSlotAvailability.js`), `useNow`, `useInstantReached` (en `useClock.js`) |
+| Pantallas | `DateLocation`, `ReviewConfirm`, `PetCustomerInfo`, `MyBookings`, `MyPets`, `BookingDetail` (+ `PriceAdjustments`), `RescheduleForm`, `StaffDashboard` (canceladas del groomer integradas en la lista como entradas restringidas: `src/data/staffDashboard.js`), `StaffNotes`, `AdminBookingControls`, `AdminUsers` |
+| Pruebas | `tests/unit/` (`npm run test:unit`), `supabase/tests/api/access.test.mjs`, `supabase/tests/api/frontend-compat.test.mjs`, `supabase/tests/seed/tika-test-fixtures.sql` y los pasos 5a–5c de `run-local.mjs` |
+
+**Pruebas manuales de la Fase 3 en `tika-test`:** superadas el 2026-12-02. Cubren límites de reservas y mascotas, aviso temprano, duraciones en móvil, mensajes de precio, vistas de admin, groomer y cliente, rechazo de la retirada del último groomer y teclado en *My Pets* y el Staff Portal. Detalle y limitaciones en `production-release.md`, secciones 12.1 y 12.1.1.
+
+**Pruebas automáticas de la Fase 3:** `npm run test:unit` (35), `run-local.mjs` (10 pasos con PGlite, incluidos el acceso del staff por cliente y el preflight y postflight), `access.test.mjs` y `frontend-compat.test.mjs` contra `tika-test` (superadas el 2026-12-02 en el modo `enforced`).
+
+**Panel de staff:** las visitas canceladas del groomer (`list_my_cancelled_assignments`) se integran en la lista principal como entradas restringidas: en *All*, en *Today* (las del día) y con el filtro *Cancelled*; nunca en *Upcoming* ni en *Past*. No muestran datos personales ni ofrecen acciones.
+
+**Orden de despliegue:** primero la migración 2 en el proyecto principal. Después, el frontend de la Fase 3 (ver `production-release.md`). Las dos capas se pueden revertir por separado: el frontend de la Fase 3 funciona con la BD anterior y el de la Fase 1 funciona con la nueva.
