@@ -7,20 +7,18 @@ import Alert from '../../components/ui/Alert.jsx'
 import LoadingState from '../../components/ui/LoadingState.jsx'
 import StatusBadge from '../../components/ui/StatusBadge.jsx'
 import { useAuth } from '../../context/AuthContext.jsx'
+import { useBookingRules } from '../../hooks/useBookingRules.js'
+import { MAX_ACTIVE_BOOKINGS, isActiveBooking } from '../../data/bookingRules.js'
 import { listMyBookings } from '../../lib/api/bookings.js'
 import { toUserMessage } from '../../lib/errors.js'
 import { formatDateShort, formatPrice, formatTime } from '../../lib/format.js'
 
-const ACTIVE_STATUSES = ['pending', 'confirmed', 'on_the_way', 'in_progress']
-const IN_SERVICE_STATUSES = ['on_the_way', 'in_progress']
-
 // Upcoming = still active and not over yet. A visit that is under way stays
 // here until it is completed; a pending/confirmed one whose time has passed
-// moves to Past (its status badge still shows what happened).
-function isUpcoming(booking, now) {
-  if (!ACTIVE_STATUSES.includes(booking.status)) return false
-  return IN_SERVICE_STATUSES.includes(booking.status) || new Date(booking.scheduled_end).getTime() > now
-}
+// moves to Past (its status badge still shows what happened). It is exactly
+// the database's definition of an "active" booking (isActiveBooking), so the
+// Upcoming count is also the count used for the booking limit.
+const isUpcoming = isActiveBooking
 
 export default function MyBookings() {
   const { user } = useAuth()
@@ -28,6 +26,7 @@ export default function MyBookings() {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState(null)
   const [tab, setTab] = useState('upcoming')
+  const { enforced } = useBookingRules()
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -50,6 +49,10 @@ export default function MyBookings() {
   const upcoming = bookings.filter((b) => isUpcoming(b, now)).sort(byStart) // soonest first
   const past = bookings.filter((b) => !isUpcoming(b, now)).sort((a, b) => byStart(b, a)) // latest first
   const shown = tab === 'upcoming' ? upcoming : past
+  // The limit is only shown when the database enforces it, and only once the
+  // list has loaded (a failed load must not look like "0 of 4").
+  const showLimit = enforced && !loading && !error
+  const limitReached = showLimit && upcoming.length >= MAX_ACTIVE_BOOKINGS
 
   return (
     <AccountLayout>
@@ -73,11 +76,34 @@ export default function MyBookings() {
             </button>
           ))}
         </div>
-        <Button as={Link} to="/booking/service" variant="primary" className="py-3">
-          <Icon name="add" />
-          New Booking
-        </Button>
+        <div className="flex flex-col items-stretch sm:items-end gap-xs">
+          {limitReached ? (
+            <Button variant="primary" className="py-3" disabled aria-describedby="activeBookingsLimit">
+              <Icon name="add" />
+              New Booking
+            </Button>
+          ) : (
+            <Button as={Link} to="/booking/service" variant="primary" className="py-3">
+              <Icon name="add" />
+              New Booking
+            </Button>
+          )}
+          {showLimit && (
+            <p className="font-body-sm text-body-sm text-on-surface-variant sm:text-right">
+              {upcoming.length} of {MAX_ACTIVE_BOOKINGS} active bookings
+            </p>
+          )}
+        </div>
       </div>
+
+      {limitReached && (
+        <Alert tone="info" className="mb-md">
+          <span id="activeBookingsLimit">
+            You have {MAX_ACTIVE_BOOKINGS} active bookings, the most you can have at a time. You can book again once one of them
+            is completed or cancelled.
+          </span>
+        </Alert>
+      )}
 
       {loading ? (
         <LoadingState label="Loading your bookings…" />

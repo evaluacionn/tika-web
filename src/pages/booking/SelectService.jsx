@@ -8,6 +8,8 @@ import Icon from '../../components/ui/Icon.jsx'
 import CatalogStatus from '../../components/ui/CatalogStatus.jsx'
 import { useServices } from '../../context/ServicesContext.jsx'
 import { useBooking } from '../../context/BookingContext.jsx'
+import ActiveLimitAlert from '../../components/booking/ActiveLimitAlert.jsx'
+import { useActiveBookingLimit } from '../../hooks/useActiveBookingLimit.js'
 
 export default function SelectService() {
   const { services } = useServices()
@@ -15,10 +17,12 @@ export default function SelectService() {
   const [selectedId, setSelectedId] = useState(booking.serviceId ?? null)
   const [showError, setShowError] = useState(false)
   const navigate = useNavigate()
+  const activeLimit = useActiveBookingLimit()
 
   const selected = services.find((s) => s.id === selectedId) ?? null
 
   const handleContinue = () => {
+    if (activeLimit.reached) return
     if (!selected) {
       setShowError(true)
       return
@@ -32,6 +36,7 @@ export default function SelectService() {
       <BookingHeader />
       <main className="flex-grow max-w-max-width mx-auto w-full px-margin-mobile md:px-margin-desktop py-xl">
         <ProgressSteps currentStep={1} />
+        {activeLimit.reached && <ActiveLimitAlert className="mb-lg" />}
 
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-xl">
           <div className="lg:col-span-8 space-y-lg">
@@ -87,7 +92,13 @@ export default function SelectService() {
                   Final price depends on pet size and coat condition.
                 </p>
               </div>
-              <Button variant="primary" className="w-full rounded-lg py-4" onClick={handleContinue}>
+              <Button
+                variant="primary"
+                className="w-full rounded-lg py-4"
+                onClick={handleContinue}
+                disabled={activeLimit.reached}
+                aria-describedby={activeLimit.reached ? 'activeLimitAlert' : undefined}
+              >
                 Continue to Pet &amp; Customer Info
                 <Icon name="arrow_forward" className="text-[20px]" />
               </Button>

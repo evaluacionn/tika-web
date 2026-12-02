@@ -1,5 +1,6 @@
 import { supabase } from '../supabase.js'
 import { to24h } from '../format.js'
+import { FeatureUnavailableError, callWithLegacyFallback, isMissingFunction, selectWithOptionalColumn } from '../schemaSupport.js'
 
 // Columns a customer may read on their own bookings (no internal notes:
 // those live in booking_staff_notes, which customers cannot read).
@@ -29,8 +30,31 @@ export async function getSlotAvailability(serviceSlug, isoDate, slots) {
     p_times: slots,
   })
   if (error) throw error
-  const byTime = Object.fromEntries(data.map((row) => [row.slot_time, row.available]))
+  return toAvailabilityMap(data, slots)
+}
+
+function toAvailabilityMap(rows, slots) {
+  const byTime = Object.fromEntries(rows.map((row) => [row.slot_time, row.available]))
   return Object.fromEntries(slots.map((slot) => [slot, Boolean(byTime[to24h(slot)])]))
+}
+
+/**
+ * Availability for moving an existing booking: uses its booked duration,
+ * ignores the booking itself and applies the reschedule rules (works for
+ * services that are no longer offered). On a database without the
+ * booking-rules migration it falls back to get_slot_availability(), the
+ * previous behaviour. Resolves to { availability, legacy }.
+ */
+export async function getRescheduleAvailability(bookingId, isoDate, slots, { fallbackServiceSlug } = {}) {
+  const { data, legacy } = await callWithLegacyFallback(
+    () => supabase.rpc('get_reschedule_availability', { p_booking_id: bookingId, p_date: isoDate, p_times: slots }),
+    'get_reschedule_availability',
+    async () => {
+      if (!fallbackServiceSlug) throw new Error("We couldn't check availability right now.")
+      return getSlotAvailability(fallbackServiceSlug, isoDate, slots)
+    }
+  )
+  return { availability: legacy ? data : toAvailabilityMap(data, slots), legacy }
 }
 
 // --- customer -------------------------------------------------------------
@@ -98,6 +122,20 @@ export async function updateBookingAddress(bookingId, { address, apt, zip }) {
   if (data.length === 0) throw new Error('This booking can no longer be modified.')
 }
 
+/**
+ * Price changes of the customer's own booking: amounts, date and the message
+ * TIKA wrote for the customer. Never the internal reason or who made it.
+ * Resolves to null when the database does not offer it yet.
+ */
+export async function getMyPriceAdjustments(bookingId) {
+  const { data, legacy } = await callWithLegacyFallback(
+    () => supabase.rpc('get_my_price_adjustments', { p_booking_id: bookingId }),
+    'get_my_price_adjustments',
+    async () => null
+  )
+  return legacy ? null : data
+}
+
 export async function getStatusHistory(bookingId) {
   const { data, error } = await supabase
     .from('booking_status_history')
@@ -121,6 +159,20 @@ export async function listDashboardBookings({ from, to, ascending = true, limit 
   const { data, error } = await query
   if (error) throw error
   return data
+}
+
+/**
+ * Groomer only: visits of theirs that were cancelled and have not ended yet,
+ * with schedule data only (no customer, pet or address). Resolves to null
+ * when the database does not offer it yet.
+ */
+export async function listMyCancelledAssignments() {
+  const { data, legacy } = await callWithLegacyFallback(
+    () => supabase.rpc('list_my_cancelled_assignments'),
+    'list_my_cancelled_assignments',
+    async () => null
+  )
+  return legacy ? null : data
 }
 
 export async function setBookingStatus(bookingId, status) {
@@ -151,24 +203,44 @@ export async function assignBooking(bookingId, staffId) {
   return data
 }
 
-export async function adjustBookingPrice(bookingId, newPrice, reason) {
-  const { data, error } = await supabase.rpc('admin_adjust_booking_price', {
-    p_booking_id: bookingId,
-    p_new_price: newPrice,
-    p_reason: reason,
-  })
-  if (error) throw error
+/**
+ * Audited price change. `reason` is internal; `customerNote` (optional) is
+ * shown to the customer. Without a note only the three original arguments
+ * are sent, which every database version accepts. With a note, a database
+ * that does not support it makes the whole operation fail: the price is not
+ * changed and the message is never dropped silently.
+ */
+export async function adjustBookingPrice(bookingId, newPrice, reason, customerNote = '') {
+  const note = customerNote?.trim() ?? ''
+  const args = { p_booking_id: bookingId, p_new_price: newPrice, p_reason: reason }
+  if (note) args.p_customer_note = note
+  const { data, error } = await supabase.rpc('admin_adjust_booking_price', args)
+  if (error) {
+    if (note && isMissingFunction(error, 'admin_adjust_booking_price')) {
+      throw new FeatureUnavailableError(
+        'Messages for the customer are not available yet, so the price was not changed. Remove the message to apply the adjustment without it.'
+      )
+    }
+    throw error
+  }
   return data
 }
 
+const ADJUSTMENT_COLUMNS = 'id, old_price, new_price, reason, adjusted_at, adjuster:profiles!booking_price_adjustments_adjusted_by_fkey(full_name)'
+
+/**
+ * Admin view of a booking's price changes, including the internal reason.
+ * Resolves to { rows, customerNoteSupported }: the customer_note column only
+ * exists once the booking-rules migration is applied.
+ */
 export async function listPriceAdjustments(bookingId) {
-  const { data, error } = await supabase
-    .from('booking_price_adjustments')
-    .select('id, old_price, new_price, reason, adjusted_at, adjuster:profiles!booking_price_adjustments_adjusted_by_fkey(full_name)')
-    .eq('booking_id', bookingId)
-    .order('adjusted_at')
-  if (error) throw error
-  return data
+  const { data, legacy } = await selectWithOptionalColumn(
+    (columns) => supabase.from('booking_price_adjustments').select(columns).eq('booking_id', bookingId).order('adjusted_at'),
+    `${ADJUSTMENT_COLUMNS}, customer_note`,
+    ADJUSTMENT_COLUMNS,
+    'customer_note'
+  )
+  return { rows: data, customerNoteSupported: !legacy }
 }
 
 export async function listActiveStaff() {

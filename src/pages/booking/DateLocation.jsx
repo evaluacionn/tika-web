@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import BookingHeader from '../../components/layout/BookingHeader.jsx'
 import ProgressSteps from '../../components/ui/ProgressSteps.jsx'
@@ -7,24 +7,46 @@ import Button from '../../components/ui/Button.jsx'
 import Icon from '../../components/ui/Icon.jsx'
 import LoadingState from '../../components/ui/LoadingState.jsx'
 import TimeSlotGroup from '../../components/ui/TimeSlotGroup.jsx'
+import Alert from '../../components/ui/Alert.jsx'
 import { useBooking } from '../../context/BookingContext.jsx'
+import { useAuth } from '../../context/AuthContext.jsx'
+import { useBookingRules } from '../../hooks/useBookingRules.js'
+import ActiveLimitAlert from '../../components/booking/ActiveLimitAlert.jsx'
+import { useActiveBookingLimit } from '../../hooks/useActiveBookingLimit.js'
+import { useNow } from '../../hooks/useClock.js'
 import { useSlotAvailability } from '../../hooks/useSlotAvailability.js'
 import { formatIsoDateLabel, formatPrice } from '../../lib/format.js'
+import { applyEarliestStart, earliestNewBookingStart } from '../../data/bookingRules.js'
+import { TIME_SLOTS } from '../../data/timeSlots.js'
 import { validateDateLocationForm, isValid, getBookingDateBounds, FIELD_LIMITS } from '../../utils/validation.js'
+
+const SLOT_VALUES = TIME_SLOTS.map((s) => s.value)
 
 export default function DateLocation() {
   const { booking, service, hasService, hasPetAndCustomer, catalogLoading, setLocation, setSchedule } = useBooking()
   const navigate = useNavigate()
+  const activeLimit = useActiveBookingLimit()
 
   const [location, setLocationLocal] = useState(booking.location)
   const [isoDate, setIsoDate] = useState(booking.schedule.isoDate || '')
   const [time, setTime] = useState(booking.schedule.time)
   const [errors, setErrors] = useState({})
 
-  // Recomputed on every mount so "today" stays accurate for long-lived sessions.
-  const { min: minDate, max: maxDate } = getBookingDateBounds()
+  const { isAdmin } = useAuth()
+  const { enforced } = useBookingRules()
+  // Refreshed every minute so the minimum notice stays accurate while the page is open.
+  const now = useNow()
+  // The 24 h notice is only applied here when the database enforces it
+  // (admins are exempt). The server marks those times unavailable as well.
+  const earliestMs = enforced ? earliestNewBookingStart({ isAdmin, now }) : null
+  const { min: minDate, max: maxDate } = getBookingDateBounds(new Date(now), 90, { earliestMs })
 
-  const { availability, checking, error: availabilityError } = useSlotAvailability(service?.slug, isoDate)
+  const { availability: serverAvailability, checking, error: availabilityError } = useSlotAvailability(service?.slug, isoDate)
+  const availability = useMemo(
+    () => applyEarliestStart(serverAvailability, isoDate, SLOT_VALUES, earliestMs),
+    [serverAvailability, isoDate, earliestMs]
+  )
+  const noneAvailable = Boolean(isoDate) && !checking && !availabilityError && SLOT_VALUES.every((s) => availability[s] === false)
 
   useEffect(() => {
     if (catalogLoading) return
@@ -41,7 +63,11 @@ export default function DateLocation() {
   const updateLocation = (field) => (e) => setLocationLocal((l) => ({ ...l, [field]: e.target.value }))
 
   const handleContinue = () => {
-    const validationErrors = validateDateLocationForm({ location, schedule: { isoDate, time } })
+    if (activeLimit.reached) return
+    const validationErrors = validateDateLocationForm(
+      { location, schedule: { isoDate, time } },
+      { earliestMs: enforced ? earliestNewBookingStart({ isAdmin }) : undefined }
+    )
     if (time && availability[time] === false) validationErrors.time = 'This time is no longer available. Please choose another.'
     setErrors(validationErrors)
     if (!isValid(validationErrors)) return
@@ -59,6 +85,7 @@ export default function DateLocation() {
       <BookingHeader showBack />
       <main className="flex-grow w-full max-w-max-width mx-auto px-margin-mobile md:px-margin-desktop py-xl">
         <ProgressSteps currentStep={3} />
+        {activeLimit.reached && <ActiveLimitAlert className="mb-lg" />}
 
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-xl">
           <section className="lg:col-span-7 space-y-lg">
@@ -116,7 +143,11 @@ export default function DateLocation() {
                 required
                 min={minDate}
                 max={maxDate}
-                hint="Times are shown in Virginia (Eastern) time."
+                hint={
+                  earliestMs != null && !isAdmin
+                    ? 'Bookings need at least 24 hours’ notice. Times are shown in Virginia (Eastern) time.'
+                    : 'Times are shown in Virginia (Eastern) time.'
+                }
                 value={isoDate}
                 onChange={(e) => setIsoDate(e.target.value)}
                 error={errors.date}
@@ -124,6 +155,7 @@ export default function DateLocation() {
             </div>
 
             <TimeSlotGroup value={time} onChange={setTime} availability={availability} checking={checking} error={errors.time} />
+            {noneAvailable && <Alert tone="info">No times are available on this date. Please try another day.</Alert>}
             {availabilityError && (
               <p className="font-body-sm text-body-sm text-on-surface-variant flex items-center gap-xs">
                 <Icon name="info" className="text-[18px]" />
@@ -168,7 +200,13 @@ export default function DateLocation() {
             <Icon name="arrow_back" />
             Back
           </Button>
-          <Button variant="primary" className="w-full md:w-auto" onClick={handleContinue}>
+          <Button
+            variant="primary"
+            className="w-full md:w-auto"
+            onClick={handleContinue}
+            disabled={activeLimit.reached}
+            aria-describedby={activeLimit.reached ? 'activeLimitAlert' : undefined}
+          >
             Review &amp; Confirm
             <Icon name="arrow_forward" />
           </Button>

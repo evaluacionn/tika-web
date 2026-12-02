@@ -6,6 +6,8 @@ import Icon from '../../components/ui/Icon.jsx'
 import Alert from '../../components/ui/Alert.jsx'
 import LoadingState from '../../components/ui/LoadingState.jsx'
 import { useAuth } from '../../context/AuthContext.jsx'
+import { useBookingRules } from '../../hooks/useBookingRules.js'
+import { MAX_PETS } from '../../data/bookingRules.js'
 import { createPet, deletePet, listMyPets, updatePet } from '../../lib/api/account.js'
 import { toUserMessage } from '../../lib/errors.js'
 import { sizeLabel, temperamentLabel } from '../../data/petOptions.js'
@@ -18,6 +20,10 @@ export default function MyPets() {
   const [message, setMessage] = useState(null)
   const [editing, setEditing] = useState(null) // pet id | 'new' | null
   const [confirmDelete, setConfirmDelete] = useState(null)
+  const { enforced } = useBookingRules()
+  // Same count as private.pet_count(); shown only once the list has loaded.
+  const showLimit = enforced && !loading
+  const limitReached = showLimit && pets.length >= MAX_PETS
 
   const load = useCallback(async () => {
     setError(null)
@@ -56,13 +62,35 @@ export default function MyPets() {
   return (
     <AccountLayout>
       <div className="flex justify-between items-center gap-sm mb-md">
-        <p className="font-body-md text-body-md text-on-surface-variant">Pets saved here can be selected when you book.</p>
+        <div>
+          <p className="font-body-md text-body-md text-on-surface-variant">Pets saved here can be selected when you book.</p>
+          {showLimit && (
+            <p className="font-body-sm text-body-sm text-on-surface-variant">
+              {pets.length} of {MAX_PETS} pets
+            </p>
+          )}
+        </div>
         {editing !== 'new' && (
-          <Button variant="primary" className="py-3" onClick={() => setEditing('new')}>
+          <Button
+            variant="primary"
+            className="py-3"
+            disabled={limitReached}
+            aria-describedby={limitReached ? 'petLimit' : undefined}
+            onClick={() => setEditing('new')}
+          >
             <Icon name="add" /> Add Pet
           </Button>
         )}
       </div>
+
+      {limitReached && (
+        <Alert tone="info" className="mb-md">
+          <span id="petLimit">
+            You have {MAX_PETS} saved pets, the most an account can have. To add another, remove a pet you no longer need (pets
+            with booking history can&apos;t be removed) or edit an existing one.
+          </span>
+        </Alert>
+      )}
 
       {message && <Alert tone="success" className="mb-md">{message}</Alert>}
       {error && <Alert tone="error" className="mb-md">{error}</Alert>}

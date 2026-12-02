@@ -4,14 +4,11 @@ import Icon from '../../components/ui/Icon.jsx'
 import Alert from '../../components/ui/Alert.jsx'
 import LoadingState from '../../components/ui/LoadingState.jsx'
 import { useAuth } from '../../context/AuthContext.jsx'
+import { useBookingRules } from '../../hooks/useBookingRules.js'
+import { ROLE_OPTIONS, accessChangeQuestion } from '../../data/accessChange.js'
 import { listProfiles, updateUserAccess } from '../../lib/api/admin.js'
 import { toUserMessage } from '../../lib/errors.js'
 
-const ROLE_OPTIONS = [
-  { value: 'customer', label: 'Customer' },
-  { value: 'staff', label: 'Staff' },
-  { value: 'admin', label: 'Admin' },
-]
 
 /**
  * Role and activation management through admin_update_user_access() — the
@@ -25,6 +22,9 @@ export default function AdminUsers() {
   const [message, setMessage] = useState(null)
   const [search, setSearch] = useState('')
   const [busyId, setBusyId] = useState(null)
+  // Error of the last change, shown next to the affected user as well.
+  const [rowError, setRowError] = useState(null)
+  const { enforced } = useBookingRules()
 
   const load = useCallback(async () => {
     setError(null)
@@ -49,22 +49,19 @@ export default function AdminUsers() {
 
   const change = async (profile, role, isActive) => {
     if (busyId) return
-    const name = profile.full_name || profile.email
-    const label = ROLE_OPTIONS.find((r) => r.value === role)?.label
-    const question =
-      isActive !== profile.is_active
-        ? `${isActive ? 'Activate' : 'Deactivate'} ${name}?${isActive ? '' : ' They will immediately lose access to their data.'}`
-        : `Change ${name}'s role to ${label}?`
-    if (!window.confirm(question)) return
+    if (!window.confirm(accessChangeQuestion(profile, role, isActive, { enforced }))) return
     setBusyId(profile.id)
     setError(null)
+    setRowError(null)
     setMessage(null)
     try {
       await updateUserAccess(profile.id, role, isActive)
       setMessage(`${profile.full_name || profile.email} updated.`)
       await load()
     } catch (err) {
-      setError(toUserMessage(err))
+      const text = toUserMessage(err)
+      setError(text)
+      setRowError({ id: profile.id, text })
     } finally {
       setBusyId(null)
     }
@@ -93,7 +90,7 @@ export default function AdminUsers() {
           {filtered.map((p) => {
             const isSelf = p.id === user.id
             return (
-              <li key={p.id} className="p-md flex flex-col md:flex-row md:items-center gap-sm justify-between">
+              <li key={p.id} className="p-md flex flex-col md:flex-row md:flex-wrap md:items-center gap-sm justify-between">
                 <div className="min-w-0">
                   <p className="font-body-md text-body-md font-semibold text-on-surface truncate">
                     {p.full_name || '(no name)'} {isSelf && <span className="font-body-sm text-body-sm text-on-surface-variant">(you)</span>}
@@ -131,6 +128,12 @@ export default function AdminUsers() {
                     {p.is_active ? 'Active' : 'Inactive'}
                   </button>
                 </div>
+                {rowError?.id === p.id && (
+                  <p role="alert" className="md:basis-full font-body-sm text-body-sm text-error flex items-start gap-xs">
+                    <Icon name="error" className="text-[18px]" />
+                    {rowError.text}
+                  </p>
+                )}
               </li>
             )
           })}

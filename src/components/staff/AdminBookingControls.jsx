@@ -4,7 +4,8 @@ import Alert from '../ui/Alert.jsx'
 import { adjustBookingPrice, assignBooking, cancelBooking, listPriceAdjustments } from '../../lib/api/bookings.js'
 import { toUserMessage } from '../../lib/errors.js'
 import { formatDateTime, formatPrice } from '../../lib/format.js'
-import { FIELD_LIMITS } from '../../utils/validation.js'
+import { FIELD_LIMITS, isValid, validatePriceAdjustment } from '../../utils/validation.js'
+import { CUSTOMER_NOTE_LIMITS } from '../../data/bookingRules.js'
 
 const inputClasses =
   'w-full bg-surface-container-low border border-outline-variant rounded-lg px-sm py-2 text-on-surface focus:ring-1 focus:border-primary focus:ring-primary outline-none font-body-sm text-body-sm'
@@ -20,6 +21,10 @@ export default function AdminBookingControls({ booking, staff, onChanged }) {
   const [staffId, setStaffId] = useState(booking.assigned_staff_id ?? '')
   const [price, setPrice] = useState('')
   const [reason, setReason] = useState('')
+  const [customerNote, setCustomerNote] = useState('')
+  const [priceErrors, setPriceErrors] = useState({})
+  // null = unknown yet; false = the database has no customer messages (older schema).
+  const [customerNoteSupported, setCustomerNoteSupported] = useState(null)
   const [cancelReason, setCancelReason] = useState('')
   const [confirmCancel, setConfirmCancel] = useState(false)
   const [adjustments, setAdjustments] = useState([])
@@ -31,14 +36,24 @@ export default function AdminBookingControls({ booking, staff, onChanged }) {
     setStaffId(booking.assigned_staff_id ?? '')
     setPrice('')
     setReason('')
+    setCustomerNote('')
+    setPriceErrors({})
     setCancelReason('')
     setConfirmCancel(false)
     setError(null)
     setMessage(null)
     let active = true
     listPriceAdjustments(booking.id)
-      .then((rows) => active && setAdjustments(rows))
-      .catch(() => active && setAdjustments([]))
+      .then(({ rows, customerNoteSupported: supported }) => {
+        if (!active) return
+        setAdjustments(rows)
+        setCustomerNoteSupported(supported)
+      })
+      .catch(() => {
+        if (!active) return
+        setAdjustments([])
+        setCustomerNoteSupported(null)
+      })
     return () => {
       active = false
     }
@@ -58,6 +73,17 @@ export default function AdminBookingControls({ booking, staff, onChanged }) {
     } finally {
       setBusy(null)
     }
+  }
+
+  const applyPrice = () => {
+    const errors = validatePriceAdjustment({ price, reason, customerNote })
+    setPriceErrors(errors)
+    if (!isValid(errors)) return
+    run(
+      'price',
+      () => adjustBookingPrice(booking.id, Number(price), reason.trim(), customerNote.trim()),
+      customerNote.trim() ? 'Price updated. The customer can see your message.' : 'Price updated and recorded.'
+    )
   }
 
   const assignable = ['pending', 'confirmed'].includes(booking.status)
@@ -118,24 +144,60 @@ export default function AdminBookingControls({ booking, staff, onChanged }) {
               step={0.01}
               placeholder="New price"
               value={price}
+              aria-invalid={priceErrors.price ? 'true' : undefined}
               onChange={(e) => setPrice(e.target.value)}
               className={`${inputClasses} col-span-1`}
             />
             <input
-              aria-label="Reason for the price change"
-              placeholder="Reason (required)"
+              aria-label="Internal reason for the price change"
+              placeholder="Internal reason (required)"
               maxLength={FIELD_LIMITS.reason}
               value={reason}
+              aria-invalid={priceErrors.reason ? 'true' : undefined}
               onChange={(e) => setReason(e.target.value)}
               className={`${inputClasses} col-span-2`}
             />
           </div>
+          {customerNoteSupported !== false && (
+            <div className="space-y-xs">
+              <label htmlFor={`customerNote-${booking.id}`} className="font-body-sm text-body-sm text-on-surface-variant">
+                Message for the customer (optional)
+              </label>
+              <textarea
+                id={`customerNote-${booking.id}`}
+                rows={2}
+                maxLength={CUSTOMER_NOTE_LIMITS.max}
+                value={customerNote}
+                aria-invalid={priceErrors.customerNote ? 'true' : undefined}
+                aria-describedby={`customerNoteHint-${booking.id}`}
+                onChange={(e) => setCustomerNote(e.target.value)}
+                placeholder="e.g. Extra time needed for de-matting."
+                className={`${inputClasses} resize-none`}
+              />
+              <p id={`customerNoteHint-${booking.id}`} className="font-body-sm text-body-sm text-on-surface-variant">
+                Shown to the customer with the new price ({CUSTOMER_NOTE_LIMITS.min}–{CUSTOMER_NOTE_LIMITS.max} characters). The
+                internal reason is never shown to them.
+              </p>
+            </div>
+          )}
+          {customerNoteSupported === false && (
+            <p className="font-body-sm text-body-sm text-on-surface-variant">
+              Price changes are recorded with the internal reason only. Customer messages need the latest database update.
+            </p>
+          )}
+          {Object.values(priceErrors).length > 0 && (
+            <ul role="alert" className="font-body-sm text-body-sm text-error space-y-xs">
+              {Object.entries(priceErrors).map(([field, text]) => (
+                <li key={field}>{text}</li>
+              ))}
+            </ul>
+          )}
           <div className="flex justify-end">
             <button
               type="button"
               className={actionClasses}
               disabled={busy || price === '' || reason.trim().length < 5}
-              onClick={() => run('price', () => adjustBookingPrice(booking.id, Number(price), reason.trim()), 'Price updated and recorded.')}
+              onClick={applyPrice}
             >
               {busy === 'price' ? 'Saving…' : 'Apply Adjustment'}
             </button>
@@ -144,7 +206,11 @@ export default function AdminBookingControls({ booking, staff, onChanged }) {
             <ul className="space-y-xs pt-xs border-t border-surface-variant">
               {adjustments.map((a) => (
                 <li key={a.id} className="font-body-sm text-body-sm text-on-surface-variant">
-                  {formatPrice(a.old_price)} → {formatPrice(a.new_price)} · {a.reason}
+                  {formatPrice(a.old_price)} → {formatPrice(a.new_price)}
+                  <span className="block">Internal: {a.reason}</span>
+                  {customerNoteSupported && (
+                    <span className="block">Customer: {a.customer_note || 'No message (generic text shown)'}</span>
+                  )}
                   <span className="block text-[12px]">
                     {formatDateTime(a.adjusted_at)}
                     {a.adjuster?.full_name ? ` · ${a.adjuster.full_name}` : ''}

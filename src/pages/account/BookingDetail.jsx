@@ -9,11 +9,13 @@ import LoadingState from '../../components/ui/LoadingState.jsx'
 import StatusBadge from '../../components/ui/StatusBadge.jsx'
 import StatusHistory from '../../components/booking/StatusHistory.jsx'
 import RescheduleForm from '../../components/booking/RescheduleForm.jsx'
+import PriceAdjustments from '../../components/booking/PriceAdjustments.jsx'
 import { useAuth } from '../../context/AuthContext.jsx'
 import { cancelBooking, getMyBooking, getStatusHistory, updateBookingAddress } from '../../lib/api/bookings.js'
 import { toUserMessage } from '../../lib/errors.js'
 import { formatAddress, formatDateLong, formatPrice, formatTime } from '../../lib/format.js'
 import { canCustomerChange } from '../../data/bookingStatus.js'
+import { bookedDurationMinutes, formatDuration } from '../../data/bookingRules.js'
 import { sizeLabel } from '../../data/petOptions.js'
 import { validateAddressFields, isValid, FIELD_LIMITS } from '../../utils/validation.js'
 
@@ -90,7 +92,7 @@ export default function BookingDetail() {
             </div>
             <dl className="grid grid-cols-1 sm:grid-cols-2 gap-md">
               <Item icon="calendar_month" label="Date" value={formatDateLong(booking.scheduled_start)} />
-              <Item icon="schedule" label="Time" value={`${formatTime(booking.scheduled_start)} – ${formatTime(booking.scheduled_end)} (Virginia)`} />
+              <Item icon="schedule" label="Time" value={`${formatTime(booking.scheduled_start)} – ${formatTime(booking.scheduled_end)} (Virginia) · ${formatDuration(bookedDurationMinutes(booking))}`} />
               <Item
                 icon="location_on"
                 label="Address"
@@ -107,6 +109,8 @@ export default function BookingDetail() {
               )}
             </dl>
           </div>
+
+          <PriceAdjustments bookingId={booking.id} price={booking.price} />
 
           {message && <Alert tone="success">{message}</Alert>}
 
@@ -130,7 +134,7 @@ export default function BookingDetail() {
               </div>
 
               {panel === 'reschedule' && (
-                <RescheduleForm booking={booking} onDone={() => done('Your booking was rescheduled.')} onCancel={() => setPanel(null)} />
+                <RescheduleForm booking={booking} isAdmin={false} onDone={() => done('Your booking was rescheduled.')} onCancel={() => setPanel(null)} />
               )}
               {panel === 'address' && (
                 <AddressForm booking={booking} onDone={() => done('The address was updated.')} onCancel={() => setPanel(null)} />

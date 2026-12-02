@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import StaffTopBar from '../../components/layout/StaffTopBar.jsx'
 import Icon from '../../components/ui/Icon.jsx'
 import Alert from '../../components/ui/Alert.jsx'
@@ -9,7 +9,15 @@ import RescheduleForm from '../../components/booking/RescheduleForm.jsx'
 import StaffNotes from '../../components/staff/StaffNotes.jsx'
 import AdminBookingControls from '../../components/staff/AdminBookingControls.jsx'
 import { useAuth } from '../../context/AuthContext.jsx'
-import { getStatusHistory, listActiveStaff, listDashboardBookings, setBookingStatus } from '../../lib/api/bookings.js'
+import { useBookingRules } from '../../hooks/useBookingRules.js'
+import { useInstantReached } from '../../hooks/useClock.js'
+import {
+  getStatusHistory,
+  listActiveStaff,
+  listDashboardBookings,
+  listMyCancelledAssignments,
+  setBookingStatus,
+} from '../../lib/api/bookings.js'
 import { toUserMessage } from '../../lib/errors.js'
 import {
   formatDateShort,
@@ -20,13 +28,18 @@ import {
   toVirginiaIsoDate,
   virginiaTimeToDate,
 } from '../../lib/format.js'
-import { NEXT_STATUS_ACTION, STATUS_OPTIONS, nextActionAvailableAt } from '../../data/bookingStatus.js'
+import { NEXT_STATUS_ACTION, nextActionAvailableAt } from '../../data/bookingStatus.js'
+import { STAFF_COMPLETED_VISIBILITY_DAYS } from '../../data/bookingRules.js'
+import { UPCOMING_EXCLUDED_STATUSES, buildStaffList, statusOptionsFor } from '../../data/staffDashboard.js'
 import { sizeLabel, temperamentLabel } from '../../data/petOptions.js'
 
 /**
  * Staff / admin appointment dashboard backed by Supabase. RLS decides what
  * each user receives: a groomer only gets the bookings assigned to them
  * (with the pet and customer data needed for the visit); an admin gets all.
+ * A groomer's cancelled visits come from list_my_cancelled_assignments()
+ * and are listed as restricted entries, without personal data or actions
+ * (see src/data/staffDashboard.js).
  */
 const RANGES = [
   { id: 'today', label: 'Today', title: "Today's Appointments" },
@@ -37,8 +50,6 @@ const RANGES = [
 
 // Upcoming lists work still to do: finished and cancelled visits are left
 // out (they remain available under Today, Past and All).
-const UPCOMING_EXCLUDED_STATUSES = ['cancelled', 'completed']
-
 function rangeQuery(range) {
   const todayIso = toVirginiaIsoDate()
   const startOfToday = virginiaTimeToDate(todayIso)
@@ -68,26 +79,56 @@ const initials = (name) =>
 
 export default function StaffDashboard() {
   const { isAdmin } = useAuth()
+  const { enforced } = useBookingRules()
+  // A groomer on a database that enforces the staff visibility window
+  // (only used for the status filter options; the list itself works the
+  // same way in every detection state).
+  const staffWindow = enforced && !isAdmin
   const [range, setRange] = useState('today')
   const [statusFilter, setStatusFilter] = useState('')
   const [search, setSearch] = useState('')
-  const [bookings, setBookings] = useState([])
+  // Everything loaded for one range, replaced in a single update so the
+  // bookings, cancelled visits and bounds always belong to the same range.
+  const [data, setData] = useState({ range: null, bookings: [], cancelled: null, cancelledFailed: false, bounds: {}, ascending: true })
   const [staff, setStaff] = useState([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState(null)
   const [selectedId, setSelectedId] = useState(null)
   const [mobileView, setMobileView] = useState('list') // 'list' | 'detail'
+  const latestLoad = useRef(0)
 
   const load = useCallback(async () => {
+    const loadId = ++latestLoad.current
     setError(null)
+    const query = rangeQuery(range)
     try {
-      setBookings(await listDashboardBookings(rangeQuery(range)))
+      // Groomers also get their cancelled visits (schedule data only). If that
+      // secondary list fails, the main list is still shown, with a notice.
+      const [bookings, cancelledResult] = await Promise.all([
+        listDashboardBookings(query),
+        isAdmin
+          ? Promise.resolve({ rows: null, failed: false })
+          : listMyCancelledAssignments().then(
+              (rows) => ({ rows, failed: false }),
+              () => ({ rows: null, failed: true })
+            ),
+      ])
+      if (loadId !== latestLoad.current) return // a newer range was requested meanwhile
+      setData({
+        range,
+        bookings,
+        cancelled: cancelledResult.rows,
+        cancelledFailed: cancelledResult.failed,
+        bounds: { from: query.from ?? null, to: query.to ?? null },
+        ascending: query.ascending ?? true,
+      })
     } catch (err) {
+      if (loadId !== latestLoad.current) return
       setError(toUserMessage(err, 'We could not load appointments.'))
     } finally {
-      setLoading(false)
+      if (loadId === latestLoad.current) setLoading(false)
     }
-  }, [range])
+  }, [range, isAdmin])
 
   useEffect(() => {
     setLoading(true)
@@ -101,22 +142,24 @@ export default function StaffDashboard() {
       .catch(() => setStaff([]))
   }, [isAdmin])
 
-  const filtered = useMemo(() => {
-    const term = search.trim().toLowerCase()
-    return bookings.filter((b) => {
-      if (statusFilter && b.status !== statusFilter) return false
-      if (!term) return true
-      return [b.booking_code, b.pet?.name, b.customer?.full_name, b.address_line]
-        .filter(Boolean)
-        .some((v) => v.toLowerCase().includes(term))
-    })
-  }, [bookings, statusFilter, search])
+  const filtered = useMemo(
+    () =>
+      data.range === range
+        ? buildStaffList({
+            bookings: data.bookings,
+            cancelled: data.cancelled,
+            range: data.range,
+            bounds: data.bounds,
+            ascending: data.ascending,
+            statusFilter,
+            search,
+          })
+        : [],
+    [data, range, statusFilter, search]
+  )
 
   // Statuses that the current range never returns are not offered as filters.
-  const statusOptions = useMemo(
-    () => (range === 'upcoming' ? STATUS_OPTIONS.filter((o) => !UPCOMING_EXCLUDED_STATUSES.includes(o.value)) : STATUS_OPTIONS),
-    [range]
-  )
+  const statusOptions = useMemo(() => statusOptionsFor({ range, staffWindow }), [range, staffWindow])
 
   useEffect(() => {
     if (statusFilter && !statusOptions.some((o) => o.value === statusFilter)) setStatusFilter('')
@@ -188,6 +231,12 @@ export default function StaffDashboard() {
                   ))}
                 </select>
               </div>
+              {staffWindow && range === 'past' && (
+                <p className="font-body-sm text-body-sm text-on-surface-variant flex items-center gap-xs">
+                  <Icon name="info" className="text-[18px]" />
+                  Completed visits stay here for {STAFF_COMPLETED_VISIBILITY_DAYS} days after the appointment.
+                </p>
+              )}
             </div>
 
             {loading ? (
@@ -231,6 +280,10 @@ export default function StaffDashboard() {
                         </div>
                         <StatusBadge status={appt.status} />
                       </div>
+                      {appt.restricted ? (
+                        <RestrictedCardBody appt={appt} />
+                      ) : (
+                      <>
                       <div className="flex items-center gap-md mb-sm">
                         <div className="w-12 h-12 rounded-full overflow-hidden border border-surface-variant bg-surface-variant flex items-center justify-center flex-shrink-0">
                           <Icon name="pets" className="text-outline" />
@@ -256,16 +309,26 @@ export default function StaffDashboard() {
                           </p>
                         </div>
                       </div>
+                      </>
+                      )}
                     </button>
                   )
                 })}
               </div>
             )}
+            {!loading && !error && data.cancelledFailed && ['all', 'today'].includes(range) && (
+              <p className="mt-sm font-body-sm text-body-sm text-on-surface-variant flex items-center gap-xs">
+                <Icon name="info" className="text-[18px]" />
+                Cancelled visits could not be loaded right now.
+              </p>
+            )}
           </section>
 
           {/* Detail panel */}
           <section className={`flex-1 lg:max-w-[450px] ${mobileView === 'list' ? 'hidden lg:block' : 'block'}`}>
-            {selected ? (
+            {selected?.restricted ? (
+              <CancelledVisitPanel key={selected.id} visit={selected} onBack={() => setMobileView('list')} />
+            ) : selected ? (
               <BookingPanel
                 key={selected.id}
                 booking={selected}
@@ -284,6 +347,71 @@ export default function StaffDashboard() {
           </section>
         </main>
       </div>
+    </div>
+  )
+}
+
+const RESTRICTED_NOTE = 'This visit was cancelled. Customer and pet details are no longer available.'
+
+// List card of a groomer's cancelled visit: schedule data only.
+function RestrictedCardBody({ appt }) {
+  return (
+    <>
+      <div className="flex items-center gap-md mb-sm">
+        <div className="w-12 h-12 rounded-full border border-surface-variant bg-surface-variant flex items-center justify-center flex-shrink-0">
+          <Icon name="event_busy" className="text-outline" />
+        </div>
+        <div className="min-w-0">
+          <h3 className="font-headline-sm text-headline-sm text-on-surface truncate">{appt.service?.name ?? 'Service'}</h3>
+          <p className="font-body-sm text-body-sm text-on-surface-variant">#{appt.booking_code}</p>
+        </div>
+      </div>
+      <p className="pt-sm border-t border-surface-variant font-body-sm text-body-sm text-on-surface-variant">{RESTRICTED_NOTE}</p>
+    </>
+  )
+}
+
+/**
+ * Detail of a groomer's cancelled visit (list_my_cancelled_assignments):
+ * schedule data only. Nothing else is requested — RLS would refuse the
+ * history and notes anyway — and there are no actions.
+ */
+function CancelledVisitPanel({ visit, onBack }) {
+  return (
+    <div className="bg-surface-container-lowest rounded-xl shadow-soft p-md lg:sticky lg:top-28 flex flex-col gap-md">
+      <button
+        type="button"
+        onClick={onBack}
+        className="lg:hidden flex items-center gap-xs text-on-surface-variant font-label-bold text-label-bold mb-xs"
+      >
+        <Icon name="arrow_back" className="text-[18px]" /> Back to list
+      </button>
+
+      <div className="flex items-start justify-between gap-sm">
+        <div className="flex items-center gap-md">
+          <div className="w-20 h-20 rounded-xl bg-surface-variant flex items-center justify-center flex-shrink-0">
+            <Icon name="event_busy" className="text-outline text-[32px]" />
+          </div>
+          <div>
+            <h2 className="font-display-lg-mobile text-display-lg-mobile text-on-surface mb-xs">{visit.service?.name ?? 'Service'}</h2>
+            <StatusBadge status="cancelled" />
+          </div>
+        </div>
+        <span className="font-body-sm text-body-sm text-on-surface-variant">#{visit.booking_code}</span>
+      </div>
+
+      <div className="bg-surface-container p-sm rounded-lg">
+        <p className="font-label-bold text-label-bold text-primary mb-xs">WAS SCHEDULED FOR</p>
+        <p className="font-headline-sm text-headline-sm text-on-surface">
+          {formatTime(visit.scheduled_start)} – {formatTime(visit.scheduled_end)}
+        </p>
+        <p className="font-body-sm text-body-sm text-on-surface-variant">{formatDateShort(visit.scheduled_start)} (Virginia time)</p>
+        {visit.cancelled_at && (
+          <p className="font-body-sm text-body-sm text-on-surface-variant mt-xs">Cancelled {formatDateTime(visit.cancelled_at)}</p>
+        )}
+      </div>
+
+      <Alert tone="info">{RESTRICTED_NOTE} No action is needed.</Alert>
     </div>
   )
 }
@@ -310,14 +438,10 @@ function BookingPanel({ booking, isAdmin, staff, onBack, onChanged }) {
 
   // The next step is only enabled once the database would accept it
   // (Start Trip / Start Service: 3 h before the start; Complete: at the start).
+  // useInstantReached reads the clock on every render, so the answer is never
+  // left over from a previous booking or status.
   const availableAtMs = nextAction ? nextActionAvailableAt(booking)?.getTime() ?? null : null
-  const [now, setNow] = useState(() => Date.now())
-  useEffect(() => {
-    if (availableAtMs == null || availableAtMs <= Date.now()) return undefined
-    const id = setInterval(() => setNow(Date.now()), 30 * 1000)
-    return () => clearInterval(id)
-  }, [availableAtMs])
-  const tooEarly = availableAtMs != null && now < availableAtMs
+  const tooEarly = !useInstantReached(availableAtMs)
 
   const handleNextStatus = async () => {
     if (busy || !nextAction || tooEarly) return
@@ -462,6 +586,7 @@ function BookingPanel({ booking, isAdmin, staff, onBack, onChanged }) {
       {showReschedule && canReschedule && (
         <RescheduleForm
           booking={booking}
+          isAdmin={isAdmin}
           onDone={async () => {
             setShowReschedule(false)
             await onChanged()

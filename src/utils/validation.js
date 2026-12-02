@@ -8,6 +8,7 @@
  * enforces them again; validating here only gives faster feedback.
  */
 import { toVirginiaIsoDate } from '../lib/format.js'
+import { ADJUSTMENT_REASON_LIMITS, CUSTOMER_NOTE_LIMITS, isSlotOnOrAfter, minBookableIsoDate } from '../data/bookingRules.js'
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
 
@@ -57,12 +58,16 @@ export const isValidEmail = (email) => EMAIL_RE.test((email ?? '').trim())
  * Dynamic min/max bounds for the booking date picker: no dates before
  * today, and no more than `windowDays` days in the future. "Today" is the
  * Virginia calendar date, the same one the database uses.
+ * With `earliestMs` (minimum notice), the first date is the Virginia date of
+ * that instant; the individual times of that date are checked separately.
  */
-export function getBookingDateBounds(referenceDate = new Date(), windowDays = 90) {
-  const min = toVirginiaIsoDate(referenceDate)
-  const [year, month, day] = min.split('-').map(Number)
+export function getBookingDateBounds(referenceDate = new Date(), windowDays = 90, { earliestMs } = {}) {
+  const today = toVirginiaIsoDate(referenceDate)
+  const [year, month, day] = today.split('-').map(Number)
   const maxDate = new Date(Date.UTC(year, month - 1, day + windowDays))
   const max = maxDate.toISOString().slice(0, 10)
+  const earliestDate = earliestMs == null ? today : minBookableIsoDate(earliestMs)
+  const min = earliestDate > today ? earliestDate : today
 
   return { min, max }
 }
@@ -133,27 +138,64 @@ export function validateAddressFields(location) {
   return errors
 }
 
-export function validateScheduleFields(schedule) {
+export const NEW_BOOKING_TOO_SOON = 'Appointments need at least 24 hours’ notice. Please choose a later time.'
+export const RESCHEDULE_TOO_SOON = 'Appointments can only be moved to a time more than 24 hours away.'
+
+/**
+ * Date + time of an appointment. `earliestMs` (optional) is the first
+ * instant that may be booked, e.g. now + 24 h for customers; each time slot
+ * is compared with it in Virginia time, like the database does.
+ */
+export function validateScheduleFields(schedule, { earliestMs, tooSoonMessage = NEW_BOOKING_TOO_SOON, now = new Date() } = {}) {
   const errors = {}
 
   if (!schedule.isoDate) {
     errors.date = 'Please select a date.'
   } else {
-    const { min, max } = getBookingDateBounds()
+    const { min, max } = getBookingDateBounds(now, 90, { earliestMs })
     if (schedule.isoDate < min) {
-      errors.date = 'Please choose a date that is today or later.'
+      errors.date = earliestMs == null ? 'Please choose a date that is today or later.' : tooSoonMessage
     } else if (schedule.isoDate > max) {
       errors.date = 'Please choose a date within the next 90 days.'
     }
   }
 
   if (!schedule.time) errors.time = 'Please select a time slot.'
+  else if (earliestMs != null && !errors.date && schedule.isoDate && !isSlotOnOrAfter(schedule.isoDate, schedule.time, earliestMs)) {
+    errors.time = tooSoonMessage
+  }
 
   return errors
 }
 
-export function validateDateLocationForm({ location, schedule }) {
-  return { ...validateAddressFields(location), ...validateScheduleFields(schedule) }
+export function validateDateLocationForm({ location, schedule }, scheduleOptions) {
+  return { ...validateAddressFields(location), ...validateScheduleFields(schedule, scheduleOptions) }
+}
+
+/** Optional message for the customer on a price change (5–300 characters). */
+export function validateCustomerNote(note) {
+  const value = (note ?? '').trim()
+  if (!value) return null
+  if (value.length < CUSTOMER_NOTE_LIMITS.min || value.length > CUSTOMER_NOTE_LIMITS.max) {
+    return `Use between ${CUSTOMER_NOTE_LIMITS.min} and ${CUSTOMER_NOTE_LIMITS.max} characters, or leave it empty.`
+  }
+  return null
+}
+
+/** Admin price adjustment: price, internal reason and optional customer message. */
+export function validatePriceAdjustment({ price, reason, customerNote }) {
+  const errors = {}
+  const value = Number(price)
+  if (price === '' || price == null || !Number.isFinite(value) || value < 0 || value > 10000 || !hasMaxDecimals(value, 2)) {
+    errors.price = 'Enter a price between 0 and 10000 (two decimals at most).'
+  }
+  const reasonLength = (reason ?? '').trim().length
+  if (reasonLength < ADJUSTMENT_REASON_LIMITS.min || reasonLength > ADJUSTMENT_REASON_LIMITS.max) {
+    errors.reason = `The internal reason needs ${ADJUSTMENT_REASON_LIMITS.min}–${ADJUSTMENT_REASON_LIMITS.max} characters.`
+  }
+  const noteError = validateCustomerNote(customerNote)
+  if (noteError) errors.customerNote = noteError
+  return errors
 }
 
 export function validateSignIn({ email, password }) {

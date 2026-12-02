@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import Icon from '../ui/Icon.jsx'
 import Alert from '../ui/Alert.jsx'
 import { getStaffNotes, updateStaffNotes } from '../../lib/api/bookings.js'
-import { toUserMessage } from '../../lib/errors.js'
+import { classifyBookingError, toUserMessage } from '../../lib/errors.js'
 import { formatDateTime } from '../../lib/format.js'
 import { FIELD_LIMITS } from '../../utils/validation.js'
 
@@ -17,12 +17,16 @@ export default function StaffNotes({ bookingId }) {
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState(null)
   const [message, setMessage] = useState(null)
+  // The visit left the groomer's schedule (e.g. completed more than 7 days
+  // ago, cancelled or reassigned) while this panel was open.
+  const [locked, setLocked] = useState(false)
 
   useEffect(() => {
     let active = true
     setLoading(true)
     setError(null)
     setMessage(null)
+    setLocked(false)
     getStaffNotes(bookingId)
       .then((row) => {
         if (!active) return
@@ -46,7 +50,12 @@ export default function StaffNotes({ bookingId }) {
       setSavedAt(row?.updated_at ?? null)
       setMessage(row ? 'Notes saved.' : 'Notes cleared.')
     } catch (err) {
-      setError(toUserMessage(err))
+      if (classifyBookingError(err) === 'not_found') {
+        setLocked(true)
+        setError("This visit is no longer in your schedule, so its notes can't be changed.")
+      } else {
+        setError(toUserMessage(err))
+      }
     } finally {
       setSaving(false)
     }
@@ -67,6 +76,7 @@ export default function StaffNotes({ bookingId }) {
         rows={3}
         maxLength={FIELD_LIMITS.petNotes}
         disabled={loading}
+        readOnly={locked}
         value={notes}
         onChange={(e) => setNotes(e.target.value)}
         placeholder={loading ? 'Loading…' : 'Products used, behavior, follow-ups…'}
@@ -77,7 +87,7 @@ export default function StaffNotes({ bookingId }) {
         <button
           type="button"
           onClick={handleSave}
-          disabled={saving || loading}
+          disabled={saving || loading || locked}
           className="bg-surface-container-high text-primary font-body-sm text-body-sm px-md py-xs rounded-lg hover:bg-surface-variant transition-colors disabled:opacity-50"
         >
           {saving ? 'Saving…' : 'Save Notes'}

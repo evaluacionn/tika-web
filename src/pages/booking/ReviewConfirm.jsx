@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { Link, useNavigate } from 'react-router-dom'
 import BookingHeader from '../../components/layout/BookingHeader.jsx'
 import ProgressSteps from '../../components/ui/ProgressSteps.jsx'
 import Button from '../../components/ui/Button.jsx'
@@ -8,9 +8,13 @@ import Alert from '../../components/ui/Alert.jsx'
 import LoadingState from '../../components/ui/LoadingState.jsx'
 import { useBooking } from '../../context/BookingContext.jsx'
 import { useAuth } from '../../context/AuthContext.jsx'
-import { createPet, updateMyProfile, updatePet } from '../../lib/api/account.js'
+import { useBookingRules } from '../../hooks/useBookingRules.js'
+import ActiveLimitAlert from '../../components/booking/ActiveLimitAlert.jsx'
+import { useActiveBookingLimit } from '../../hooks/useActiveBookingLimit.js'
+import { createPet, listMyPets, updateMyProfile, updatePet } from '../../lib/api/account.js'
 import { createBooking } from '../../lib/api/bookings.js'
-import { toUserMessage } from '../../lib/errors.js'
+import { classifyBookingError, toUserMessage } from '../../lib/errors.js'
+import { MAX_PETS, earliestNewBookingStart } from '../../data/bookingRules.js'
 import { formatAddress, formatPrice } from '../../lib/format.js'
 import { sizeLabel } from '../../data/petOptions.js'
 import { validateDateLocationForm, validatePetCustomerForm, isValid } from '../../utils/validation.js'
@@ -40,14 +44,42 @@ function SummaryCard({ icon, title, editTo, children }) {
   )
 }
 
+function AlertLink({ to, children }) {
+  return (
+    <Link to={to} className="font-label-bold text-label-bold underline whitespace-nowrap">
+      {children}
+    </Link>
+  )
+}
+
+// Next step offered next to a booking error.
+function errorAction(kind) {
+  switch (kind) {
+    case 'lead_time':
+    case 'slot_taken':
+      return <AlertLink to="/booking/schedule">Change time</AlertLink>
+    case 'active_limit':
+      return <AlertLink to="/account/bookings">My Bookings</AlertLink>
+    case 'pet_limit':
+      return <AlertLink to="/booking/pet-info">Choose a pet</AlertLink>
+    default:
+      return null
+  }
+}
+
 export default function ReviewConfirm() {
   const { booking, service, hasService, hasPetAndCustomer, hasSchedule, catalogLoading, setPet, saveHandoff, resetBooking } =
     useBooking()
-  const { user, profile, isAuthenticated, loading: authLoading, setProfile } = useAuth()
+  const { user, profile, isAuthenticated, isAdmin, loading: authLoading, setProfile } = useAuth()
+  const { enforced } = useBookingRules()
   const navigate = useNavigate()
 
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState(null)
+  const [errorKind, setErrorKind] = useState(null)
+  // Limits known before submitting (only checked when the database enforces them).
+  const activeLimit = useActiveBookingLimit()
+  const [savedPetCount, setSavedPetCount] = useState(null)
   // Synchronous guard against double clicks before React re-renders.
   const submittingRef = useRef(false)
 
@@ -59,8 +91,27 @@ export default function ReviewConfirm() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [hasService, hasPetAndCustomer, hasSchedule, catalogLoading])
 
+  const userId = user?.id
+  const needsNewPet = !booking.pet.id
+  useEffect(() => {
+    setSavedPetCount(null)
+    if (!enforced || !isAuthenticated || !userId || !needsNewPet) return undefined
+    let active = true
+    // Advisory: if this fails, the database still applies the limit on submit.
+    listMyPets(userId)
+      .then((pets) => active && setSavedPetCount(pets.length))
+      .catch(() => {})
+    return () => {
+      active = false
+    }
+  }, [enforced, isAuthenticated, userId, needsNewPet])
+
   if (catalogLoading) return <LoadingState fullPage />
   if (!hasService || !hasPetAndCustomer || !hasSchedule) return null
+
+  const activeLimitReached = activeLimit.reached
+  const petLimitReached = needsNewPet && savedPetCount != null && savedPetCount >= MAX_PETS
+  const blocked = activeLimitReached || petLimitReached
 
   const { pet, customer, location, schedule } = booking
 
@@ -70,20 +121,24 @@ export default function ReviewConfirm() {
   }
 
   const handleConfirm = async () => {
-    if (submittingRef.current) return
+    if (submittingRef.current || blocked) return
 
+    const scheduleOptions = { earliestMs: enforced ? earliestNewBookingStart({ isAdmin }) : undefined }
     const validationErrors = {
       ...validatePetCustomerForm({ pet, customer }),
-      ...validateDateLocationForm({ location, schedule }),
+      ...validateDateLocationForm({ location, schedule }, scheduleOptions),
     }
     if (!isValid(validationErrors)) {
-      setError('Some details need your attention. Please review the previous steps.')
+      const tooSoon = validationErrors.date || validationErrors.time
+      setErrorKind(tooSoon && !validationErrors.address && !validationErrors.zip ? 'lead_time' : null)
+      setError(tooSoon || 'Some details need your attention. Please review the previous steps.')
       return
     }
 
     submittingRef.current = true
     setSubmitting(true)
     setError(null)
+    setErrorKind(null)
     try {
       // 1. Contact details live on the profile (only name/phone are writable).
       const fullName = customer.name.trim()
@@ -117,6 +172,7 @@ export default function ReviewConfirm() {
       navigate(`/booking/confirmation/${created.id}`, { replace: true })
       resetBooking()
     } catch (err) {
+      setErrorKind(classifyBookingError(err))
       setError(toUserMessage(err, 'We could not complete your booking. Please try again.'))
       submittingRef.current = false
       setSubmitting(false)
@@ -179,8 +235,14 @@ export default function ReviewConfirm() {
             The price is set from TIKA&apos;s current catalog when your booking is created.
           </p>
 
+          {activeLimitReached && <ActiveLimitAlert className="mb-lg" />}
+          {petLimitReached && (
+            <Alert tone="error" className="mb-lg" action={<AlertLink to="/booking/pet-info">Choose a pet</AlertLink>}>
+              You have {MAX_PETS} saved pets, the most an account can have. Please choose one of your saved pets for this booking.
+            </Alert>
+          )}
           {error && (
-            <Alert tone="error" className="mb-lg">
+            <Alert tone="error" className="mb-lg" action={errorAction(errorKind)}>
               {error}
             </Alert>
           )}
@@ -192,7 +254,7 @@ export default function ReviewConfirm() {
               <Button variant="outline" onClick={() => navigate(-1)} disabled={submitting}>
                 Back
               </Button>
-              <Button variant="primary" onClick={handleConfirm} disabled={submitting} aria-busy={submitting}>
+              <Button variant="primary" onClick={handleConfirm} disabled={submitting || blocked} aria-busy={submitting}>
                 {submitting ? 'Booking…' : 'Confirm Booking'}
               </Button>
             </div>

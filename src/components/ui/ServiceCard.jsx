@@ -52,7 +52,7 @@ export default function ServiceCard({ service, selectable = false, selected = fa
       </div>
       <div className="mt-auto pt-sm border-t border-surface-variant flex justify-between items-center">
         <span className="font-headline-sm text-headline-sm text-primary">{service.priceLabel}</span>
-        <span className="font-label-bold text-label-bold text-on-surface-variant bg-surface px-2 py-1 rounded-sm">
+        <span className="font-label-bold text-label-bold text-on-surface-variant bg-surface px-2 py-1 rounded-sm whitespace-nowrap">
           {service.durationShort}
         </span>
       </div>

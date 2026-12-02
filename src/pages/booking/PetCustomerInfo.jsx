@@ -9,8 +9,12 @@ import Icon from '../../components/ui/Icon.jsx'
 import LoadingState from '../../components/ui/LoadingState.jsx'
 import { useBooking } from '../../context/BookingContext.jsx'
 import { useAuth } from '../../context/AuthContext.jsx'
+import { useBookingRules } from '../../hooks/useBookingRules.js'
+import ActiveLimitAlert from '../../components/booking/ActiveLimitAlert.jsx'
+import { useActiveBookingLimit } from '../../hooks/useActiveBookingLimit.js'
 import { listMyPets } from '../../lib/api/account.js'
 import { TEMPERAMENT_OPTIONS } from '../../data/petOptions.js'
+import { MAX_PETS } from '../../data/bookingRules.js'
 import { validatePetCustomerForm, isValid, PHONE_MAX_LENGTH, FIELD_LIMITS } from '../../utils/validation.js'
 
 const NEW_PET = { id: null, name: '', breed: '', age: '', size: '', temperament: '', notes: '' }
@@ -19,11 +23,16 @@ export default function PetCustomerInfo() {
   const { booking, hasService, catalogLoading, setPet, setCustomer } = useBooking()
   const { user } = useAuth()
   const navigate = useNavigate()
+  const activeLimit = useActiveBookingLimit()
 
   const [pet, setPetLocal] = useState(booking.pet)
   const [customer, setCustomerLocal] = useState(booking.customer)
   const [errors, setErrors] = useState({})
   const [savedPets, setSavedPets] = useState([])
+  const { enforced } = useBookingRules()
+  // private.max_pets_per_customer(): no new pet once the limit is reached.
+  const petLimitReached = enforced && savedPets.length >= MAX_PETS
+  const petLimitText = `You have ${MAX_PETS} saved pets, the most an account can have, so please choose one of them for this booking.`
 
   useEffect(() => {
     if (catalogLoading) return
@@ -59,7 +68,9 @@ export default function PetCustomerInfo() {
   const updateCustomer = (field) => (e) => setCustomerLocal((c) => ({ ...c, [field]: e.target.value }))
 
   const handleContinue = () => {
+    if (activeLimit.reached) return
     const validationErrors = validatePetCustomerForm({ pet, customer })
+    if (petLimitReached && !pet.id) validationErrors.savedPets = petLimitText
     setErrors(validationErrors)
     if (!isValid(validationErrors)) return
 
@@ -76,6 +87,7 @@ export default function PetCustomerInfo() {
       <BookingHeader showBack />
       <main className="flex-grow w-full max-w-[800px] mx-auto px-margin-mobile md:px-margin-desktop py-xl">
         <ProgressSteps currentStep={2} />
+        {activeLimit.reached && <ActiveLimitAlert className="mb-lg" />}
 
         <form
           noValidate
@@ -121,8 +133,10 @@ export default function PetCustomerInfo() {
                     type="button"
                     role="radio"
                     aria-checked={!pet.id}
+                    disabled={petLimitReached && Boolean(pet.id)}
+                    aria-describedby={petLimitReached ? 'savedPets-limit' : undefined}
                     onClick={() => setPetLocal(NEW_PET)}
-                    className={`rounded-full px-md py-xs font-body-md text-body-md border transition-colors flex items-center gap-xs ${
+                    className={`rounded-full px-md py-xs font-body-md text-body-md border transition-colors flex items-center gap-xs disabled:opacity-50 disabled:cursor-not-allowed ${
                       !pet.id
                         ? 'bg-tertiary text-on-tertiary border-tertiary'
                         : 'bg-surface-container-low text-on-surface border-outline-variant hover:bg-surface-variant'
@@ -132,6 +146,16 @@ export default function PetCustomerInfo() {
                     New pet
                   </button>
                 </div>
+                {petLimitReached && !errors.savedPets && (
+                  <p id="savedPets-limit" className="font-body-sm text-body-sm text-on-surface-variant">
+                    {petLimitText}
+                  </p>
+                )}
+                {errors.savedPets && (
+                  <p id="savedPets-limit" role="alert" className="font-body-sm text-body-sm text-error">
+                    {errors.savedPets}
+                  </p>
+                )}
                 {pet.id && (
                   <p className="font-body-sm text-body-sm text-on-surface-variant">
                     Changes below will also update this pet&apos;s profile.
@@ -254,7 +278,13 @@ export default function PetCustomerInfo() {
               <Icon name="arrow_back" />
               Back
             </Button>
-            <Button type="submit" variant="primary" className="w-full md:w-auto">
+            <Button
+              type="submit"
+              variant="primary"
+              className="w-full md:w-auto"
+              disabled={activeLimit.reached}
+              aria-describedby={activeLimit.reached ? 'activeLimitAlert' : undefined}
+            >
               Next: Date &amp; Location
               <Icon name="arrow_forward" />
             </Button>
