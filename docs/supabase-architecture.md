@@ -1,9 +1,16 @@
 # Arquitectura de datos con Supabase — TIKA
 
 **Proyecto:** TIKA — Mobile Dog Grooming · **Rama:** `feature/supabase`
-**Estado:** arquitectura aprobada · **revisión 2** de la migración (pendiente de aplicar)
-**Migración:** [`supabase/migrations/20261125000000_initial_schema.sql`](../supabase/migrations/20261125000000_initial_schema.sql) — no ejecutada en el proyecto remoto
-**Reversión:** [`supabase/scripts/rollback_initial_schema.sql`](../supabase/scripts/rollback_initial_schema.sql)
+**Estado:** migración inicial (revisión 2) aplicada en el proyecto remoto · migración incremental 2 preparada, **pendiente de aprobación** (sección 10)
+**Migraciones:**
+- [`supabase/migrations/20261125000000_initial_schema.sql`](../supabase/migrations/20261125000000_initial_schema.sql) — aplicada; no se modifica.
+- [`supabase/migrations/20261201120000_booking_rules_hardening.sql`](../supabase/migrations/20261201120000_booking_rules_hardening.sql) — no aplicada.
+
+**Reversión:**
+- [`supabase/scripts/rollback_initial_schema.sql`](../supabase/scripts/rollback_initial_schema.sql) — destructiva.
+- [`supabase/scripts/rollback_20261201120000_booking_rules_hardening.sql`](../supabase/scripts/rollback_20261201120000_booking_rules_hardening.sql) — ver la sección 10.6.
+
+**Pruebas:** [`supabase/tests/README.md`](../supabase/tests/README.md)
 
 Este documento parte del análisis previo [`analisis-entidad-crud-seguridad.md`](analisis-entidad-crud-seguridad.md) y lleva su matriz CRUD (sección 4.B) y su regla de seguridad (sección 5) a un esquema PostgreSQL concreto con políticas RLS.
 
@@ -332,7 +339,7 @@ No es posible probar concurrencia real con PGlite (una sola conexión). Ver 3.6.
 4. **Señal de ocupación pública:** `get_slot_availability` permite a `anon` saber si una franja está llena (sin datos personales).
 5. **Capacidad conservadora:** cuenta todas las reservas solapadas, no la concurrencia máxima real. Puede rechazar alguna combinación que técnicamente cabría.
 6. **Reservas `pending` vencidas** (nadie las asignó) quedan como `pending`: el admin debe cancelarlas. Se puede automatizar más adelante con `pg_cron`.
-7. **Acceso del staff a clientes de citas completadas** sin límite temporal. Se podría restringir a N días.
+7. ~~**Acceso del staff a clientes de citas completadas** sin límite temporal.~~ Resuelto en la migración 2 (7 días; sección 10.3).
 8. `cancelled_by` y `booking_status_history.changed_by` muestran al cliente el `uuid` (no el nombre) del staff o admin que actuó.
 9. **Borrado definitivo** de una reserva desde el panel elimina en cascada sus notas, historial y ajustes. Es coherente con una política de retención, pero hay que tenerlo en cuenta.
 10. **Pendiente en el frontend:** temperamento `''` → `null`, `maxLength`, reutilizar mascotas en lugar de crear una nueva por reserva, texto «Booking received».
@@ -373,3 +380,85 @@ No es posible probar concurrencia real con PGlite (una sola conexión). Ver 3.6.
    Es la única promoción manual: ningún usuario puede autoasignarse un rol desde la API.
 5. **Advisors → Security Advisor:** revisar. Los únicos avisos esperados son los de RPC `SECURITY DEFINER` ejecutables (sección 6).
 6. **Si hubiera que empezar de cero:** ejecutar `supabase/scripts/rollback_initial_schema.sql`. **Es destructivo**: borra todas las tablas de TIKA y sus datos, aunque no `auth.users`. Después, volver al paso 2.
+
+---
+
+## 10. Migración incremental 2: endurecimiento de reglas de reserva
+
+**Archivo:** [`20261201120000_booking_rules_hardening.sql`](../supabase/migrations/20261201120000_booking_rules_hardening.sql). Es una sola transacción y **no modifica la migración inicial**. Resuelve estos riesgos de la sección 8: el 3 en parte (reservas de cuentas desactivadas) y el 7 (acceso del staff sin límite temporal).
+
+### 10.1 Reglas de negocio aprobadas
+
+| ID | Regla | Implementación |
+|---|---|---|
+| B1 | Máximo 4 reservas activas y 10 mascotas por cliente | Contadores con bloqueo consultivo por cliente en `bookings_before_write` y `pets_before_write`. Se aplica también al admin |
+| B2 | Desactivar una cuenta cancela sus reservas futuras `pending`/`confirmed`; se rechaza si tiene un servicio en curso | `admin_update_user_access` (misma firma) |
+| B3 | Una reserva de un servicio desactivado se puede reprogramar; su cliente sigue viendo el servicio | `private.service_rules()` (`SECURITY DEFINER`) y la política `services: inactive services in own or assigned bookings` |
+| B4 | 24 h de antelación mínima para clientes; admin exento | Trigger y `get_slot_availability` (misma firma) |
+| B5 | Sin groomers activos no se aceptan reservas. Retirar un groomer (desactivarlo o quitarle el rol) se rechaza si dejaría algún momento futuro con más reservas activas que groomers | `booking_capacity()` devuelve 0, no 1; `private.capacity_conflicts()` en `admin_update_user_access` |
+| B7 | La duración contratada se conserva al reprogramar | Nueva columna `bookings.duration_minutes`, rellenada a partir de los datos existentes |
+| B8 | El staff ve las reservas completadas durante 7 días; las canceladas solo como lista sin datos personales hasta la fecha prevista | `private.staff_window_allows()` aplicado a reservas, perfiles, mascotas, notas internas e historial; RPC `list_my_cancelled_assignments()` |
+| U2 | Motivo interno separado del mensaje al cliente | Columna `booking_price_adjustments.customer_note`, 4.º argumento opcional de `admin_adjust_booking_price` y RPC `get_my_price_adjustments()` |
+
+**RPC nuevas** (solo para `authenticated`): `get_reschedule_availability`, `get_my_price_adjustments` y `list_my_cancelled_assignments`.
+
+**Compatibilidad:** las RPC existentes conservan su nombre y sus argumentos. Por eso el frontend desplegado sigue funcionando antes de publicar el de la Fase 3.
+
+### 10.2 Concurrencia
+
+Los bloqueos se toman siempre en el mismo orden para evitar interbloqueos:
+- **Reserva:** perfil del cliente (`FOR SHARE`) → bloqueo consultivo por cliente → bloqueo de capacidad (compartido) → bloqueo consultivo por día.
+- **Retirada de un groomer:** perfil (`FOR UPDATE`) → bloqueo de capacidad (exclusivo).
+
+| Carrera | Cómo se evita |
+|---|---|
+| Dos reservas para el último horario | Ya resuelto en la migración inicial: bloqueo consultivo por día y recuento posterior |
+| Un cliente lanza varias reservas a la vez (B1) | Bloqueo consultivo `tika-customer-bookings:<id>`. El recuento posterior ve las reservas confirmadas mientras se esperaba |
+| Un cliente crea varias mascotas a la vez (B1) | Bloqueo consultivo `tika-owner-pets:<id>` |
+| Desactivación frente a reserva nueva (B2) | La reserva bloquea el perfil `FOR SHARE` y la desactivación lo bloquea `FOR UPDATE`. Si gana la reserva, la desactivación la ve y la cancela; si gana la desactivación, la reserva encuentra la cuenta inactiva |
+| Desactivar o cambiar el rol de un groomer frente a asignarlo | La asignación bloquea el perfil del groomer `FOR SHARE` (`private.lock_active_staff`) |
+
+**Retirar un groomer frente a reservas nuevas (resuelto):**
+- Las reservas toman el bloqueo consultivo `tika-capacity` en modo **compartido**, así que no se esperan entre sí.
+- Retirar un groomer lo toma en modo **exclusivo**, después de bloquear su perfil (el mismo orden que una reserva).
+- Por eso la retirada espera a las reservas en curso, y las reservas nuevas esperan a que la retirada termine. La capacidad leída siempre es la vigente al confirmar.
+- Además, la retirada se rechaza si dejaría algún momento futuro por encima de la capacidad. Así la regla "nunca más reservas activas que groomers activos" se cumple también sin concurrencia.
+- Contrapartida aprobada: para retirar al último groomer hay que cancelar o reprogramar antes sus reservas futuras.
+
+### 10.3 Privacidad del staff (B8)
+
+El staff solo lee directamente las reservas `confirmed`, `on_the_way` e `in_progress`, y las `completed` hasta 7 días después de su fin. La misma regla gobierna lo siguiente:
+- el perfil del cliente (`staff_can_view_customer`);
+- la mascota (`staff_can_view_pet`);
+- las notas internas y el historial (`is_assigned_staff` → `can_view_booking`);
+- la escritura de notas (`update_staff_notes`);
+- los servicios inactivos (`can_view_booked_service`).
+
+Una reserva cancelada nunca se lee directamente, así que no expone dirección, notas del cliente ni relaciones. El groomer la ve con `list_my_cancelled_assignments()`, que devuelve solo código, servicio, horario y fecha de cancelación, hasta la hora de fin prevista.
+
+### 10.4 Backfill de `duration_minutes`
+
+Para el `UPDATE` de relleno se desactivan solo los tres triggers de `bookings` (validación, `updated_at` e historial) y se reactivan en la misma transacción. Así no cambia `updated_at`, no se añaden filas al historial y no se vuelve a validar nada. El `ALTER TABLE` mantiene un bloqueo exclusivo hasta el `COMMIT`, de modo que la API no puede escribir reservas mientras dura.
+
+Dos restricciones garantizan la coherencia posterior: el rango 15–480 y `scheduled_end - scheduled_start = duration_minutes`.
+
+### 10.5 Precondiciones
+
+El bloque 0 compara el cuerpo de las 10 funciones que se reemplazan (con los espacios normalizados) y el nombre de la política sustituida con la migración inicial. Si hay cualquier diferencia, o si la migración ya está aplicada, aborta antes de cambiar nada.
+
+### 10.6 Rollback y sus limitaciones
+
+[`rollback_20261201120000_booking_rules_hardening.sql`](../supabase/scripts/rollback_20261201120000_booking_rules_hardening.sql) restaura literalmente las definiciones originales. Las pruebas locales comprueban que el esquema queda idéntico al inicial: funciones, políticas, columnas, restricciones y permisos.
+
+**Lo que no se puede restaurar automáticamente:**
+- `customer_note` se elimina con su columna. El script incluye la consulta para exportarla antes.
+- `duration_minutes` se elimina. `scheduled_end` se conserva.
+- Las reservas canceladas por desactivación de la cuenta siguen canceladas, junto con su historial. El script incluye la consulta para localizarlas.
+- Si se publica el frontend de la Fase 3, hay que revertirlo **antes** que la base de datos, porque usa las RPC nuevas.
+
+### 10.7 Pruebas
+
+Ver [`supabase/tests/README.md`](../supabase/tests/README.md):
+- local con PGlite;
+- batería SQL de 78 comprobaciones, validada con 13 mutaciones deliberadas que la batería detecta todas;
+- concurrencia por API contra un proyecto de pruebas aislado.

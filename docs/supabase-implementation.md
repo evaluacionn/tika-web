@@ -294,10 +294,30 @@ La URL de desarrollo debe ser exactamente `http://localhost:5173/tika-web/`, por
 | 1 | Los enlaces de correo (PKCE) deben abrirse en el **mismo navegador** donde se pidieron | En otro navegador el correo queda confirmado igualmente y la app pide iniciar sesión con un mensaje claro |
 | 2 | La sesión se guarda en `localStorage` (comportamiento estándar del SDK) | Riesgo ante un posible XSS. GitHub Pages no permite cabeceras CSP; se podría añadir una CSP por `<meta>` |
 | 3 | El borrador puede quedar hasta 24 h en `localStorage` si el usuario abandona el registro | Se borra al confirmar, al cerrar sesión o al caducar |
-| 4 | La disponibilidad al reprogramar cuenta la propia reserva | Puede marcar como ocupada su franja actual. Mejora opcional: un parámetro de exclusión en `get_slot_availability` (requeriría una migración incremental; no aplicada) |
+| 4 | La disponibilidad al reprogramar cuenta la propia reserva | Puede marcar como ocupada su franja actual. Resuelto en la migración 2 con `get_reschedule_availability`; el frontend lo usará en la Fase 3 |
 | 5 | La capacidad es conservadora y la disponibilidad orientativa | La BD es quien decide al insertar |
 | 6 | El dashboard carga como máximo 200 citas por rango | Suficiente para el volumen actual; se podría paginar |
 | 7 | Las reservas `pending` vencidas no se cierran solas | El admin las cancela; se podría automatizar con `pg_cron` |
 | 8 | El cliente no ve el nombre del groomer asignado | Decisión de RLS (minimización de datos) |
 | 9 | Sin pagos ni notificaciones por correo de cambios de estado | Fuera del alcance definido |
 | 10 | Las pruebas autenticadas contra el proyecto real están pendientes | Lista de la sección 6.2 |
+
+---
+
+## 12. Migración incremental 2 (preparada, no aplicada)
+
+| Archivo | Propósito |
+|---|---|
+| `supabase/migrations/20261201120000_booking_rules_hardening.sql` | Reglas de negocio B1–B8 y U2. Diseño en `supabase-architecture.md`, sección 10 |
+| `supabase/scripts/rollback_20261201120000_booking_rules_hardening.sql` | Reversión, con sus limitaciones documentadas |
+| `supabase/tests/` | Pruebas locales (PGlite), batería SQL y concurrencia por API. Ver su `README.md` |
+
+**Orden de despliegue** (cuando se autorice):
+1. Proyecto de pruebas: aplicar las migraciones y ejecutar la batería SQL y la prueba de concurrencia.
+2. Proyecto principal: aplicar la migración 2. Es compatible con el frontend publicado.
+3. Fase 3 del frontend.
+
+**Efectos visibles en el frontend actual tras aplicar la migración** (antes de la Fase 3):
+- El staff deja de ver en *Today* y *All* las citas canceladas y las completadas hace más de 7 días.
+- Las franjas a menos de 24 h aparecen como no disponibles para los clientes.
+- Los nuevos límites (4 reservas activas, 10 mascotas, sin groomers activos no hay reservas) se muestran con el mensaje de la base de datos, que ya está en inglés y es apto para el usuario.
