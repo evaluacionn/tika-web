@@ -38,6 +38,16 @@ Resultado esperado:
 
 ---
 
+### 1.1 Herramientas de respaldo (PowerShell, sin Supabase)
+
+`backup-drill-harness.ps1` prueba `supabase/scripts/backup/tika-backup-tools.ps1` con un servidor PostgreSQL 17 temporal (`127.0.0.1:54330`, contraseña aleatoria). Necesita los binarios en `C:\Program Files\PostgreSQL\17\bin`:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File supabase\tests\local\backup-drill-harness.ps1
+```
+
+Comprueba: simulacro correcto con propietarios y privilegios; ausencia de falsos positivos (políticas esperadas incorrectas, privilegio que falta en la restauración); limpieza si el servidor no arranca; volcado alterado; `Compare-TikaLive` con datos y permisos cambiados; respaldo rechazado si hay escrituras y coherencia de la instantánea aunque las haya; protección del proyecto principal; carpeta privada. Termina con `exit 1` si algo falla o quedan carpetas temporales.
+
 ## 2. Proyecto de Supabase aislado para pruebas
 
 Un segundo proyecto, totalmente independiente del principal: otra base de datos, otras claves y otros usuarios. Nada de lo que ocurra en él afecta al proyecto principal.

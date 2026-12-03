@@ -16,7 +16,7 @@ Todos los comandos son de PowerShell y se ejecutan desde la raíz del proyecto (
 |---|---|
 | Web publicada | Rama `gh-pages` en `fa8aec5` (2 de septiembre): la web **anterior a Supabase**, que no usa la base de datos |
 | `origin/main` | `554ddce`, anterior a Supabase. No hay workflows de GitHub Actions: hacer push a `main` **no** publica nada |
-| `feature/supabase` (local, sin push) | `efcc0da` (integración), `9b6cb96` (Fase 1), `eabeae5` (Fase 2). La Fase 3 está sin commit |
+| `feature/supabase` | Publicada en GitHub (`c79f92c`): Fases 1–3, pruebas y documentación |
 | BD principal | Solo la migración inicial; las huellas de las funciones coinciden con ella (bloque A). 1 groomer activo |
 | `tika-test` | Ambas migraciones aplicadas. Pasan la batería SQL (78), la concurrencia, el acceso (`access.test.mjs`) y la compatibilidad cruzada |
 | Build de producción | Usa `.env.local`, que apunta a `mqpvmaebgycmzqbmbzym`. En modo producción Vite **no** carga `.env.test.local`. Comprobado: el paquete contiene la referencia del proyecto principal y no la de `tika-test` |
@@ -32,7 +32,7 @@ Consecuencia: mientras no se publique el nuevo frontend, aplicar la migración e
 | 1 | Cierre local: pruebas y 3 commits | No | Commits |
 | 2 | Validación final en `tika-test` desde el código con commit | Solo `tika-test` | — |
 | 3 | Push de `feature/supabase` (copia de seguridad del trabajo) | GitHub (rama) | Push |
-| 4 | Copias de seguridad de la BD principal | No | — |
+| 4 | Ventana sin escrituras, copias de seguridad y simulacro de restauración | Solo el ajuste de registros de Auth (se revierte en el paso 7) | Respaldo de producción |
 | 5 | Preflight en la BD principal (solo lectura) | No | — |
 | 6 | Migración en la BD principal | **BD principal** | Migración |
 | 7 | Postflight y prueba con el build de producción en local | Datos de prueba en la BD principal | — |
@@ -149,100 +149,156 @@ Esto no publica nada ni modifica `main`.
 
 ## 5. Copias de seguridad de la BD principal
 
-**Hacedlas el mismo día de la migración, justo antes.**
+**Se hacen el mismo día de la migración, justo antes, dentro de la ventana sin escrituras (5.1).** Todo se hace con `supabase/scripts/backup/tika-backup-tools.ps1`.
 
-### 5.0 Herramientas (este equipo no las tiene instaladas: comprobado el 2026-12-02)
+### 5.0 Herramientas
 
-`pg_dump`, `pg_restore` y `psql` no están instalados y Docker tampoco. Hay que instalar PostgreSQL 17 desde el instalador oficial (EDB), que incluye las herramientas de línea de comandos y un servidor **local** para el simulacro de restauración (sección 5.4):
+| Elemento | Estado |
+|---|---|
+| Cliente PostgreSQL 17.12 (`pg_dump`, `pg_restore`, `psql`, `initdb`, `pg_ctl`) | Instalado en `C:\Program Files\PostgreSQL\17\bin`. El script usa esa ruta directamente |
+| Servicio de Windows `postgresql-x64-17` | El script **no** lo necesita: el simulacro arranca su propio servidor temporal. Se puede detener y dejar en *Manual* (PowerShell de administrador: `Stop-Service postgresql-x64-17; Set-Service postgresql-x64-17 -StartupType Manual`) |
+| Versión | `pg_dump` debe ser de una versión **igual o superior** a la del servidor de Supabase. La versión del servidor queda en `backup-info.txt` y en P17 del preflight |
+| Prueba local del script | `supabase/tests/local/backup-drill-harness.ps1` (sin Supabase): 11/11 el 2026-12-02 |
 
-```powershell
-winget search PostgreSQL.PostgreSQL          # ✔ debe aparecer PostgreSQL.PostgreSQL.17
-winget install --id PostgreSQL.PostgreSQL.17 -e --interactive
-```
+Funciones del script:
 
-En el instalador:
-- marcad **PostgreSQL Server** y **Command Line Tools**; pgAdmin y Stack Builder son opcionales;
-- puerto 5432;
-- la contraseña de `postgres` es **solo local**, distinta de la de Supabase.
-
-Si `winget` no encuentra el paquete, usad el instalador de *EDB → PostgreSQL 17 → Windows x86-64*.
-
-```powershell
-$env:Path += ';C:\Program Files\PostgreSQL\17\bin'     # solo para esta sesión
-pg_dump --version; pg_restore --version; psql --version     # ✔ 17.x en los tres
-```
-
-La versión 17 sirve aunque el servidor de Supabase sea la 15: `pg_dump` debe ser de una versión **igual o superior** a la del servidor (P17 del preflight).
+| Función | Qué hace |
+|---|---|
+| `Backup-TikaDatabase` | Pide la contraseña sin mostrarla, crea una carpeta privada en `$HOME\tika-backups` y genera los volcados desde **una única instantánea**. Se niega a usar el proyecto principal sin `-AllowProduction` |
+| `Test-TikaRestore` | Simulacro en un servidor local temporal (`127.0.0.1:54329`, contraseña aleatoria de un solo uso), **con propietarios y privilegios**. Lo borra todo al terminar, también si falla |
+| `Compare-TikaLive` | Compara la BD en vivo con la copia: datos y catálogo de propietarios y privilegios. Con `-RequireUnchanged`, detiene el proceso si hay cualquier diferencia |
 
 ### 5.0.1 Qué se respalda y por qué
 
-| Copia | Contenido | Por qué |
+| Archivo | Contenido | Por qué |
 |---|---|---|
-| A. `tika-app.dump` | Esquemas `public` y `private`: tablas, datos, funciones, triggers, políticas y permisos | Toda la aplicación |
-| B. `tika-auth.dump` | `auth.users` y `auth.identities`, estructura y datos | `profiles.id` referencia a `auth.users`. Sin estas filas no se pueden restaurar los perfiles ni iniciar sesión con las cuentas. **Contiene hashes de contraseñas:** se guarda como dato sensible |
-| C. Configuración (no está en la BD) | Capturas de *Authentication → URL Configuration*, *Sign In / Providers*, *Emails/SMTP*, *Rate limits* y *Project Settings → API* (esquemas expuestos) | Se restaura a mano |
-| No se respalda | Sesiones y tokens (los usuarios vuelven a iniciar sesión), registros internos de Supabase y Storage (la app no lo usa; comprobad en *Storage* que no hay buckets) | Supabase los recrea o no aplican |
+| `tika-app.dump` | Esquemas `public` y `private`: tablas, datos, funciones, triggers, políticas, propietarios y privilegios | Toda la aplicación |
+| `tika-auth.dump` | `auth.users` y `auth.identities`: estructura, datos, propietario, privilegios y los 2 triggers de TIKA | `profiles.id` referencia a `auth.users`. Sin estas filas no se pueden restaurar los perfiles ni iniciar sesión. **Contiene hashes de contraseñas** |
+| `source-catalog.txt` | Propietarios; privilegios de esquemas, tablas, columnas, secuencias, funciones y tipos; privilegios por defecto; RLS (activada y forzada); `SECURITY DEFINER` y `search_path` de las funciones; políticas; triggers; roles a los que hacen referencia | Referencia para verificar permisos y propietarios (5.5) |
+| `source-fingerprint.txt` | Filas y última modificación (UTC) de cada tabla | Comparar la restauración y detectar escrituras |
+| `backup-info.txt` | Versión del servidor, hora de la instantánea y versión de `pg_dump` | Trazabilidad |
+| `manifest.txt` | SHA-256 de los cinco archivos anteriores y resumen del contenido | El simulacro rechaza cualquier archivo alterado |
+| Configuración (no está en la BD) | Capturas de *Authentication → URL Configuration*, *Sign In / Providers*, *Emails/SMTP*, *Rate limits* y *Project Settings → API* (esquemas expuestos) | Se restaura a mano |
+| No se respalda | Sesiones y tokens (los usuarios vuelven a iniciar sesión), demás tablas de `auth`, registros internos, Storage (la app no lo usa; comprobad en *Storage* que no hay buckets) y objetos globales (roles y sus contraseñas, que Supabase crea en cada proyecto) | Supabase los recrea o no aplican |
+
+**Protección de las copias:** la carpeta queda accesible solo para vuestro usuario de Windows (sin herencia de permisos). El script rechaza carpetas sincronizadas (OneDrive, Dropbox, Google Drive). Las copias **nunca** se suben a GitHub, a `tika-test` ni al chat. Windows 11 Home no tiene cifrado EFS: guardad una segunda copia de la carpeta en un medio cifrado (p. ej. un USB con BitLocker To Go desde otro equipo, o un archivo 7-Zip AES-256 con contraseña guardada en el gestor de contraseñas).
 
 **Escenarios de recuperación**
 
 | Escenario | Cómo se recupera |
 |---|---|
 | R1. Deshacer la migración | Script de rollback (sección 11.4). No usa las copias |
-| R2. Filas o tablas dañadas en el mismo proyecto | Se restauran A y B en el servidor local (sección 5.4), se exportan las filas afectadas a CSV y se reimportan en el SQL Editor |
-| R3. Pérdida total del proyecto | Proyecto nuevo con las migraciones del repositorio, datos de B y luego datos de A en orden de dependencias. El orden exacto se valida en el simulacro de la sección 5.4 |
+| R2. Filas o tablas dañadas en el mismo proyecto | Se restauran las copias en el servidor local (como en el simulacro), se exportan las filas afectadas a CSV y se reimportan en el SQL Editor |
+| R3. Pérdida total del proyecto | Proyecto nuevo con las migraciones del repositorio, datos de `tika-auth.dump` y luego datos de `tika-app.dump`, en el orden validado por el simulacro; después, verificación de permisos (5.5) |
 
-En Supabase, el rol `postgres` no es superusuario, así que `pg_restore --disable-triggers` no sirve allí. Por eso el orden de restauración debe probarse antes y no improvisarse.
+En Supabase, el rol `postgres` no es superusuario, así que `pg_restore --disable-triggers` no sirve allí. Por eso el orden de restauración se prueba antes y no se improvisa.
 
-### 5.1 Copias de Supabase
+### 5.1 Ventana sin escrituras (desde antes del respaldo hasta el postflight)
 
-**Dashboard → (proyecto principal) → Database → Backups.** Anotad qué ofrece vuestro plan. En el plan gratuito, normalmente no hay copias restaurables desde el panel; comprobadlo en vuestro proyecto. Si no las hay, la copia de seguridad es la de la sección 5.2. **Los CSV de la sección 5.3 no sustituyen a una copia restaurable.**
+La web publicada (`gh-pages`, `fa8aec5`) **no usa la BD**, así que las únicas escrituras posibles son del equipo: cuentas de prueba, Dashboard, servidores locales de desarrollo (que usan `.env.local`, es decir, la BD principal) y registros nuevos en Auth.
 
-### 5.2 Volcado lógico restaurable (`pg_dump`)
+**Medidas (antes del respaldo):**
 
-Necesitáis el cliente de PostgreSQL (`pg_dump`, `pg_restore`) de una versión **igual o superior** a la del servidor. La versión del servidor aparece en P17 del preflight. La cadena de conexión está en **Dashboard → Connect → Session pooler**.
+1. ✔ La web publicada sigue siendo la anterior a Supabase:
+
+   ```powershell
+   git ls-remote origin refs/heads/gh-pages   # ✔ fa8aec5675f00af13b7e70d6ce454ea1b00bf9e1
+   ```
+
+2. ✔ No hay servidores locales de la app en marcha (en ningún ordenador del equipo):
+
+   ```powershell
+   Get-NetTCPConnection -State Listen -LocalPort 5173, 4173 -ErrorAction SilentlyContinue   # ✔ sin resultados
+   ```
+
+3. Aviso al equipo: durante la ventana nadie inicia sesión en la app contra producción ni usa el *Table Editor*, el *SQL Editor* o *Authentication → Users* (invitar, restablecer contraseña), salvo quien ejecuta este procedimiento. Un inicio de sesión ya modifica `auth.users`.
+4. **Authentication → Sign In / Providers → User Signups → desactivar *Allow new users to sign up*** → **Save**. Captura previa del estado. Así no puede crearse ninguna cuenta durante la ventana.
+5. ✔ No hay tareas programadas ni funciones que escriban (SQL Editor, solo lectura):
+
+   ```sql
+   select extname from pg_extension where extname in ('pg_cron', 'pg_net');   -- ✔ ninguna fila
+   ```
+
+   Y en el Dashboard: *Edge Functions* y *Database → Webhooks* vacíos. Si `pg_cron` aparece: `select jobid, schedule, command, active from cron.job;` y deteneos para revisarlo.
+
+**Control técnico (falla de forma segura):**
+
+| Momento | Control | Si falla |
+|---|---|---|
+| Durante el respaldo | Los dos volcados y las huellas salen de **una misma instantánea** (5.2). Al terminar, la huella en vivo debe ser idéntica a la de la instantánea | El respaldo se rechaza: «Writes happened while the backup ran». Encontrad la causa y repetidlo |
+| Antes del preflight y otra vez antes de la migración | `Compare-TikaLive -RequireUnchanged`: datos y catálogo idénticos a la copia | «The database changed since the backup»: no se migra; nuevo respaldo |
+| Durante la migración | Es una única transacción: sus bloqueos hacen esperar a cualquier escritura concurrente, y si algo falla no se aplica nada | — |
+| Después | Postflight (Q12 frente a P16) | Sección 8 |
+
+**Fin de la ventana:** tras el postflight correcto (sección 8, paso 1), se vuelve a activar *Allow new users to sign up* y se comprueba con la captura previa.
+
+**Por qué no se fuerza la BD a solo lectura:** habría que cambiar ajustes de roles o privilegios en producción, justo lo que debemos conservar intacto. Además, PostgREST cambia de rol con `SET ROLE`, así que los ajustes por rol no le afectan, y Auth necesita escribir. Con la web publicada fuera de la BD, una congelación organizativa con detección técnica que detiene el proceso es más segura.
+
+### 5.2 Respaldo con instantánea única
+
+Cómo se garantiza la consistencia:
+1. Una sesión de `psql` abre una transacción `REPEATABLE READ, READ ONLY` y exporta su instantánea (`pg_export_snapshot()`). Queda abierta hasta el final.
+2. Los dos `pg_dump` (`--snapshot`), la huella de datos y el catálogo de permisos leen **esa misma instantánea**. Todo refleja la BD en un único instante, aunque algo escribiera mientras tanto: `tika-app.dump` y `tika-auth.dump` son coherentes entre sí.
+3. Se cierra la sesión y se compara la huella en vivo con la de la instantánea (control de la ventana, 5.1).
+
+Comandos (desde la raíz del repositorio, en una PowerShell normal, no de administrador):
 
 ```powershell
-$backupDir = "$HOME\tika-backups\$(Get-Date -Format yyyyMMdd-HHmm)-pre-m2"
-New-Item -ItemType Directory -Force $backupDir | Out-Null
-$sec = Read-Host 'Database password (main project)' -AsSecureString
-$env:PGPASSWORD = [Runtime.InteropServices.Marshal]::PtrToStringAuto([Runtime.InteropServices.Marshal]::SecureStringToBSTR($sec))
-$db = 'postgresql://postgres.mqpvmaebgycmzqbmbzym@<host-del-session-pooler>:5432/postgres'
+git status --short supabase/scripts/backup     # ✔ sin cambios locales: el script es el del commit
+Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
+. .\supabase\scripts\backup\tika-backup-tools.ps1
 
-# A) Esquemas de la aplicación, estructura y datos
-pg_dump --dbname $db --schema=public --schema=private --format=custom --file "$backupDir\tika-app.dump"
-
-# B) Cuentas (contienen hashes de contraseñas: guardar como dato sensible)
-pg_dump --dbname $db --data-only --table=auth.users --table=auth.identities --format=custom --file "$backupDir\tika-auth.dump"
-
-Remove-Item Env:PGPASSWORD
+# Host: Dashboard del proyecto principal -> Connect -> Session pooler -> solo el host
+$prodRef = 'mqpvmaebgycmzqbmbzym'
+$prodHost = '<host del session pooler>'
+$dir = Backup-TikaDatabase -Label prod-pre-m2 -ProjectRef $prodRef -PoolerHost $prodHost -AllowProduction
 ```
 
-✔ Comprobación de los volcados:
-
-```powershell
-pg_restore --list "$backupDir\tika-app.dump"  | Select-String 'TABLE DATA'   # profiles, pets, services, bookings, booking_* …
-pg_restore --list "$backupDir\tika-auth.dump" | Select-String 'TABLE DATA'   # users, identities
-Get-ChildItem $backupDir                                                     # tamaño mayor que 0
-```
-
-Las copias quedan **fuera del repositorio** y nunca se suben a GitHub ni a `tika-test`.
+✔ Resultado esperado: la lista de los seis archivos, el contenido de `backup-info.txt` (versión del servidor `<=` 17) y `Backup folder: ...\tika-backups\<fecha>-prod-pre-m2`. Cualquier error detiene el proceso.
 
 ### 5.3 Exportaciones CSV (complemento)
 
-En **Table Editor**, para cada tabla: **Export → CSV** de `profiles`, `pets`, `services`, `bookings`, `booking_status_history`, `booking_price_adjustments` y `booking_staff_notes`. Guardadlas en la misma carpeta.
+En **Table Editor**, para cada tabla: **Export → CSV** de `profiles`, `pets`, `services`, `bookings`, `booking_status_history`, `booking_price_adjustments` y `booking_staff_notes`. Guardadlas en la misma carpeta que la copia. **No sustituyen a una copia restaurable.**
 
 ### 5.4 Simulacro de restauración (obligatorio antes de migrar)
 
-Listar el contenido del archivo no basta: hay que demostrar que se puede restaurar. Se hace en dos tandas, en el servidor **local** de la sección 5.0:
+```powershell
+Test-TikaRestore -BackupDir $dir -ExpectedPolicies 17    # producción, antes de la migración 2
+```
 
-1. **Primero con `tika-test`** (sin datos personales): volcados A y B de `tika-test` → restauración en una base local nueva → los recuentos coinciden con los de su preflight o postflight. Así se valida el procedimiento completo.
-2. **Después con el proyecto principal**, con los volcados reales del día → mismos pasos → los recuentos coinciden con P16.
+✔ Resultado esperado: ocho líneas `OK` y `RESTORE DRILL PASSED`.
 
-Los comandos exactos del simulacro (creación de los roles de Supabase en local, orden de restauración y consultas de verificación) se preparan y prueban en ese paso. Ningún volcado se restaura nunca en Supabase durante el simulacro.
+| Comprobación | Qué demuestra |
+|---|---|
+| Filas y marcas de cambio idénticas | Los datos vuelven completos |
+| Propietarios, privilegios, RLS, políticas y triggers idénticos | Los permisos originales están en la copia y se restauran (5.5) |
+| Funciones `SECURITY DEFINER` con propietario `postgres` | Las funciones que saltan RLS conservan el propietario del que dependen |
+| 0 perfiles sin usuario de Auth, 0 restricciones sin validar, claves foráneas | Integridad entre `tika-app.dump` y `tika-auth.dump` |
+| 17 políticas, 2 triggers en `auth.users` | Estructura esperada antes de la migración |
+
+Si falla: copiad el bloque de resultados (no contiene datos personales). No enviéis `restore-drill.log` sin revisarlo: un error de restauración puede incluir valores de filas.
+
+**Orden previo obligatorio:** el mismo procedimiento con la **versión del script que se va a usar** debe haber pasado antes en `tika-test`, con `-ExpectedPolicies 18`. La copia de `tika-test` se borra después (`Remove-Item $dir -Recurse -Force`): contiene hashes de las contraseñas de las cuentas de prueba.
+
+### 5.5 Verificación de permisos y propietarios originales
+
+Los permisos no se dan por supuestos, se comparan:
+
+1. **En el respaldo**, `source-catalog.txt` captura de la instantánea los propietarios, privilegios (también de columna y por defecto), RLS, `SECURITY DEFINER` y `search_path`, políticas, triggers y roles referenciados.
+2. **En el simulacro**, se crean en local los roles referenciados (sin login ni contraseña), se restaura **con** propietarios y privilegios y el catálogo restaurado debe ser **idéntico línea a línea**. Así se demuestra que los `GRANT`/`REVOKE` y los `ALTER ... OWNER` están en la copia y se aplican correctamente. La prueba local confirma que cualquier diferencia hace fallar el simulacro.
+3. **Antes de migrar**, `Compare-TikaLive -RequireUnchanged` confirma que nada ha cambiado desde la copia.
+4. **Después de la migración** (sección 8), `Compare-TikaLive` sin `-RequireUnchanged` lista los cambios de permisos que ha hecho la migración. Se guardan como evidencia en la carpeta de la copia.
+5. **En un rollback** (11.4) o una restauración real (R3), `Compare-TikaLive` contra la copia muestra qué difiere del estado original. Toda diferencia de catálogo debe estar explicada antes de dar la recuperación por buena.
 
 ---
 
 ## 6. Preflight en la BD principal (solo lectura)
+
+✔ Nada ha cambiado desde la copia (en la misma sesión de PowerShell de la sección 5):
+
+```powershell
+Compare-TikaLive -BackupDir $dir -ProjectRef $prodRef -PoolerHost $prodHost -AllowProduction -RequireUnchanged
+```
 
 ✔ En la barra superior del Dashboard aparece el **proyecto principal**, y la URL contiene `mqpvmaebgycmzqbmbzym`.
 
@@ -278,7 +334,13 @@ Anotad P16 (recuento de filas) para compararlo con Q12 del postflight.
 
 ## 7. Migración en la BD principal
 
-✔ Preflight sin bloqueos, copias verificadas, el mismo día, sin visitas en curso y en una franja de poco uso.
+✔ Preflight sin bloqueos, simulacro superado (`RESTORE DRILL PASSED`), el mismo día, sin visitas en curso y dentro de la ventana sin escrituras (5.1).
+
+✔ Justo antes de pegar la migración, de nuevo:
+
+```powershell
+Compare-TikaLive -BackupDir $dir -ProjectRef $prodRef -PoolerHost $prodHost -AllowProduction -RequireUnchanged
+```
 
 **SQL Editor → New query** → pega el contenido completo de `supabase/migrations/20261201120000_booking_rules_hardening.sql` → **Run**.
 
@@ -295,7 +357,15 @@ Anotad P16 (recuento de filas) para compararlo con Q12 del postflight.
 
 1. **SQL Editor** → `supabase/scripts/postflight_20261201120000.sql` → **Run**.
    - ✔ Todas las filas tienen `ok = true`.
-   - ✔ Q12 coincide con P16, salvo que alguien haya usado la web entre medias, cosa improbable porque la web publicada no usa la BD.
+   - ✔ Q12 coincide con P16 (la ventana sin escrituras lo garantiza).
+   - Evidencia de los cambios de permisos que ha hecho la migración (5.5):
+
+     ```powershell
+     Compare-TikaLive -BackupDir $dir -ProjectRef $prodRef -PoolerHost $prodHost -AllowProduction *> "$dir\post-migration-diff.txt"
+     ```
+
+     Revisad que las diferencias de catálogo corresponden a la migración (funciones, políticas y permisos nuevos o cambiados) y que no aparece ningún cambio de propietario ni permisos nuevos para `anon`.
+   - **Fin de la ventana sin escrituras:** volved a activar *Allow new users to sign up* (5.1) y comprobadlo con la captura previa.
 2. Prueba con el build de producción en local, con la BD principal y todavía sin publicar:
 
    ```powershell
@@ -461,9 +531,10 @@ El frontend de la Fase 3 funciona sin la migración; está verificado en `tika-t
 
 2. Ejecutad `supabase/scripts/rollback_20261201120000_booking_rules_hardening.sql`. Es una única transacción.
 3. ✔ El preflight vuelve a pasar sin bloqueos, con 17 políticas.
+   ✔ `Compare-TikaLive` contra la copia previa a la migración (sin `-RequireUnchanged`): las diferencias de catálogo deben ser nulas o estar explicadas. Las de datos son las escrituras posteriores a la migración.
 4. Las reservas canceladas por desactivación **no** se restauran automáticamente. Se decide caso por caso.
 
-**Restaurar el volcado de la sección 5.2** es el último recurso, solo si hay datos corruptos. Sustituye datos actuales y debe planificarse aparte: nunca sobre la BD en uso sin una copia nueva previa.
+**Restaurar la copia de la sección 5.2** es el último recurso, solo si hay datos corruptos. Sustituye datos actuales y debe planificarse aparte: nunca sobre la BD en uso sin una copia nueva previa.
 
 ---
 
@@ -501,7 +572,7 @@ Lo que las pruebas **no** demuestran, para tenerlo presente al publicar:
 | La concurrencia se probó con pocas sesiones simultáneas | Los bloqueos están verificados; no se ha hecho una prueba de carga. El volumen actual es muy bajo |
 | El SQL de PGlite no es idéntico al de Supabase (roles y Auth simulados) | Por eso todo se repitió en `tika-test`, que es un Supabase real |
 | Correo de Auth (registro, recuperación de contraseña) y URLs de producción | Solo se pueden probar tras publicar (sección 11.1) |
-| La restauración de copias aún no se ha ensayado | Es obligatorio hacer el simulacro (sección 5.4) antes de migrar |
+| Restauración ensayada en un PostgreSQL 17 local y no en un proyecto Supabase nuevo | El simulacro restaura con propietarios y privilegios y compara el catálogo. En un proyecto nuevo, `auth.users` ya existe y solo se restaurarían sus datos (5.0.1, R3) |
 | El deploy en GitHub Pages y su rollback no se han ensayado | Los comandos están verificados en local. El rollback no reescribe el historial |
 
 ### 12.2 Riesgos residuales
